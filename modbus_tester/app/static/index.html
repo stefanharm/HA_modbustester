@@ -198,7 +198,7 @@
       <div class="tablewrap">
         <table>
           <thead><tr>
-            <th>Zeile</th><th>Name</th><th>Slave</th><th>Adresse</th><th>Typ</th><th>Datentyp</th>
+            <th title="In Home Assistant übernehmen"><input type="checkbox" id="haAll" title="alle funktionierenden auswählen"> HA</th><th>Zeile</th><th>Name</th><th>Slave</th><th>Adresse</th><th>Typ</th><th>Datentyp</th>
             <th>Faktor</th><th>Aktueller Wert</th><th>Neuer Wert</th><th>Status</th><th>Rohwert</th><th>ms</th><th>Meldung</th>
           </tr></thead>
           <tbody id="tbody"></tbody>
@@ -206,11 +206,34 @@
       </div>
     </div>
   </section>
+
+  <section class="card hidden" id="haCard">
+    <h2>In Home Assistant übernehmen</h2>
+    <p class="hint" style="margin-top:0">Die in der Spalte <b>HA</b> angehakten Register werden als Modbus-Konfiguration in
+      <code id="haPath">/config/packages/modbus_tester.yaml</code> geschrieben. Nach dem Test sind alle mit <b>OK</b> automatisch angehakt.
+      Eingangs- und Holding-Register werden Sensoren, Coils und Discrete Inputs werden Binärsensoren.
+      Verbindungsdaten (Port, Baudrate, Parität ...) kommen aus der aktuellen Verbindung.</p>
+    <div id="haState" class="warnbox hidden" style="max-height:none"></div>
+    <div class="warnbox" style="background:var(--err-bg);color:var(--err)">
+      <b>Wichtig: Port-Belegung.</b> Sobald Home Assistant nach dem Neustart die Modbus-Integration lädt, belegt sie den Adapter dauerhaft.
+      Der Tester kann dann nicht mehr gleichzeitig darauf zugreifen. Zum erneuten Testen die Datei umbenennen (z.B. auf <code>.yaml.off</code>) und HA neu starten.
+    </div>
+    <div class="row" style="margin-top:12px">
+      <label>Abfrageintervall (s) <input id="haScan" type="number" min="1" value="30" style="width:80px"></label>
+      <span id="haCount" class="pill idle"></span>
+      <button id="haPreviewBtn">Vorschau</button>
+      <button id="haWriteBtn" class="primary">In HA schreiben</button>
+    </div>
+    <div id="haNotes" class="warnbox hidden"></div>
+    <pre id="haYaml" class="result hidden" style="max-height:420px;overflow:auto"></pre>
+    <div id="haResult" class="result hidden"></div>
+  </section>
 </main>
 
 <script>
 const $ = (id) => document.getElementById(id);
 let batchActive = false;
+let haSel = new Set(), haTouched = new Set();
 let addressBase = 0, connected = false, logSeq = 0, points = [], results = {}, polling = null;
 
 try { const b = localStorage.getItem("mbt_base"); if (b === "1") addressBase = 1; } catch (e) {}
@@ -258,7 +281,100 @@ async function loadPorts() {
   }
   setConnected(d.connected, d.settings);
 }
-$("refreshPorts").onclick = () => loadPorts().catch(e => alertBox(e.message));
+$("refreshPorts").onclick = () => 
+// --- Home Assistant -----------------------------------------------------
+function haAuto(line) {
+  // funktionierende Register automatisch anhaken, solange der Nutzer die Zeile nicht selbst geaendert hat
+  if (haTouched.has(line)) return;
+  const r = results[line];
+  if (r && r.status === "ok") haSel.add(line); else haSel.delete(line);
+  const cb = document.querySelector(`.ha-sel[data-line="${line}"]`);
+  if (cb) cb.checked = haSel.has(line);
+  haUpdateCount();
+}
+function haUpdateCount() {
+  $("haCount").textContent = `${haSel.size} ausgewählt`;
+  $("haWriteBtn").disabled = !haSel.size; $("haPreviewBtn").disabled = !haSel.size;
+}
+$("tbody").addEventListener("change", (e) => {
+  if (!e.target.matches(".ha-sel")) return;
+  const line = Number(e.target.dataset.line);
+  haTouched.add(line);
+  if (e.target.checked) haSel.add(line); else haSel.delete(line);
+  haUpdateCount();
+});
+$("haAll").onchange = (e) => {
+  points.forEach(p => {
+    const ok = results[p.line] && results[p.line].status === "ok";
+    haTouched.add(p.line);
+    if (e.target.checked && ok) haSel.add(p.line); else haSel.delete(p.line);
+  });
+  document.querySelectorAll(".ha-sel").forEach(cb => cb.checked = haSel.has(Number(cb.dataset.line)));
+  haUpdateCount();
+};
+
+async function haRefresh() {
+  const box = $("haState");
+  try {
+    const st = await api("api/ha/status");
+    $("haPath").textContent = st.package_file.replace(/^\/homeassistant/, "/config");
+    const msgs = [];
+    if (!st.available) msgs.push(esc(st.message));
+    else {
+      if (!st.writable) msgs.push("Keine Schreibrechte auf die Home-Assistant-Konfiguration.");
+      if (st.packages === null) msgs.push(`<b>Einmalig nötig:</b> In <code>configuration.yaml</code> Packages aktivieren, sonst lädt HA die Datei nicht:<pre style="margin:6px 0">homeassistant:\n  packages: !include_dir_named packages</pre>Steht dort schon ein <code>homeassistant:</code>-Abschnitt, nur die Zeile <code>packages: ...</code> darunter ergänzen.`);
+      else if (String(st.packages).startsWith("other:")) msgs.push(`Packages sind auf den Ordner <code>${esc(st.packages.slice(6))}</code> eingestellt. Die Datei wird aber in <code>packages/</code> geschrieben, bitte den Ordner anpassen oder die Datei verschieben.`);
+      if (st.has_own_modbus) msgs.push("In <code>configuration.yaml</code> gibt es schon einen <code>modbus:</code>-Abschnitt. Nutzt er denselben Adapter, gibt es zwei Zugriffe auf einen Port. Dann bitte den alten Eintrag für diesen Port entfernen.");
+      if (st.foreign_file) msgs.push(`<code>packages/modbus_tester.yaml</code> gibt es schon und stammt nicht vom Tester. Sie wird nicht überschrieben.`);
+    }
+    box.innerHTML = msgs.join("<br><br>");
+    box.classList.toggle("hidden", !msgs.length);
+    $("haWriteBtn").dataset.blocked = (!st.available || !st.writable || st.foreign_file) ? "1" : "";
+  } catch (e) { box.textContent = e.message; box.classList.remove("hidden"); }
+}
+
+function haBody() {
+  return { lines: [...haSel].sort((a, b) => a - b), address_base: addressBase, scan_interval: Number($("haScan").value) || 30 };
+}
+function haShowNotes(notes) {
+  $("haNotes").classList.toggle("hidden", !notes.length);
+  $("haNotes").innerHTML = notes.map(esc).join("<br>");
+}
+$("haPreviewBtn").onclick = async () => {
+  try {
+    const d = await post("api/ha/preview", haBody());
+    $("haYaml").textContent = d.yaml; $("haYaml").classList.remove("hidden");
+    haShowNotes(d.notes);
+  } catch (e) { $("haResult").innerHTML = `<span class="pill err">Fehler</span> ${esc(e.message)}`; $("haResult").classList.remove("hidden"); }
+};
+$("haWriteBtn").onclick = async () => {
+  const b = $("haWriteBtn"), out = $("haResult");
+  out.classList.remove("hidden");
+  if (b.dataset.blocked === "1") { await haRefresh(); out.innerHTML = '<span class="pill err">Nicht möglich</span> Siehe Hinweis oben.'; return; }
+  if (b.dataset.armed !== "1") {
+    b.dataset.armed = "1"; b.textContent = `Wirklich ${haSel.size} Register schreiben?`;
+    setTimeout(() => { b.dataset.armed = ""; b.textContent = "In HA schreiben"; }, 4000);
+    return;
+  }
+  b.dataset.armed = ""; b.textContent = "In HA schreiben";
+  try {
+    const d = await post("api/ha/write", haBody());
+    const path = d.path.replace(/^\/homeassistant/, "/config");
+    haShowNotes(d.notes);
+    out.innerHTML = `<span class="pill ok">Gespeichert</span> ${esc(path)}${d.backup ? `\nAlte Version gesichert: ${esc(d.backup.replace(/^\/homeassistant/, "/config"))}` : ""}
+
+<b>So geht es weiter:</b>
+1. ${d.status.packages === null ? "Packages in configuration.yaml aktivieren (siehe Hinweis oben)." : "Packages sind aktiv, nichts weiter nötig."}
+2. Einstellungen › System › Neu starten › „Konfiguration prüfen“ (oder Entwicklerwerkzeuge › YAML › Konfiguration prüfen).
+3. Diesen Tester mit „Trennen“ vom Adapter lösen und das Add-on stoppen.
+4. Home Assistant neu starten. Die Sensoren heißen dann so wie in deiner Liste.`;
+    haRefresh();
+    const y = await post("api/ha/preview", haBody());
+    $("haYaml").textContent = y.yaml; $("haYaml").classList.remove("hidden");
+  } catch (e) { out.innerHTML = `<span class="pill err">Fehler</span> ${esc(e.message)}`; }
+};
+
+loadPorts().catch(e => alertBox(e.message));
 
 $("connectBtn").onclick = async () => {
   try {
@@ -367,7 +483,8 @@ $("loadBtn").onclick = async () => {
   fd.append("default_word_order", $("dWo").value);
   try {
     const d = await api("api/batch/upload", { method: "POST", body: fd });
-    points = d.points; results = {}; drafts = {};
+    points = d.points; results = {}; drafts = {}; haSel = new Set(); haTouched = new Set();
+    $("haCard").classList.remove("hidden"); haRefresh(); haUpdateCount(); $("haYaml").classList.add("hidden"); $("haResult").classList.add("hidden");
     const w = $("warnings");
     w.classList.toggle("hidden", !d.warnings.length);
     w.innerHTML = d.warnings.length ? `<b>${d.warnings.length} Zeile(n) übersprungen:</b><br>` + d.warnings.map(esc).join("<br>") : "";
@@ -403,11 +520,12 @@ function rowHtml(p) {
   const c = resultCells(p);
   const draft = drafts[p.line] ?? (p.write_value ?? "");
   const act = isWritable(p)
-    ? `<input type="text" data-line="${p.line}" value="${esc(draft)}" placeholder="${p.reg_type === "coil" ? "0 / 1" : "Wert"}">
+    ? `<input type="text" class="val" data-line="${p.line}" value="${esc(draft)}" placeholder="${p.reg_type === "coil" ? "0 / 1" : "Wert"}">
        <button class="primary" data-act="write" data-line="${p.line}">Senden</button>
        <button data-act="read" data-line="${p.line}">Lesen</button>`
     : `<button data-act="read" data-line="${p.line}">Lesen</button>`;
   return `<tr id="row-${p.line}">
+    <td><input type="checkbox" class="ha-sel" data-line="${p.line}" ${haSel.has(p.line) ? "checked" : ""}></td>
     <td>${p.line}</td><td>${esc(p.name)}</td><td>${p.slave_id}</td><td class="mono">${p.address}</td>
     <td>${p.reg_type}</td><td>${["coil","discrete"].includes(p.reg_type) ? "bit" : esc(p.datatype) + (p.datatype === "string" ? `(${p.count || 1})` : "")}</td>
     <td>${p.factor !== 1 ? p.factor : ""}</td>
@@ -437,10 +555,10 @@ $("onlyErr").onchange = renderTable;
 $("onlyWritable").onchange = renderTable;
 
 $("tbody").addEventListener("input", (e) => {
-  if (e.target.matches("input[data-line]")) { drafts[Number(e.target.dataset.line)] = e.target.value; e.target.classList.add("changed"); }
+  if (e.target.matches("input.val[data-line]")) { drafts[Number(e.target.dataset.line)] = e.target.value; e.target.classList.add("changed"); }
 });
 $("tbody").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && e.target.matches("input[data-line]")) rowAction(Number(e.target.dataset.line), "write");
+  if (e.key === "Enter" && e.target.matches("input.val[data-line]")) rowAction(Number(e.target.dataset.line), "write");
 });
 $("tbody").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-act]");
@@ -451,7 +569,7 @@ async function rowAction(line, action) {
   const p = points.find(x => x.line === line), tr = document.getElementById(`row-${line}`);
   if (!p || !tr) return;
   if (!connected) { alertBox("Nicht verbunden. Bitte zuerst oben verbinden."); return; }
-  const inp = tr.querySelector("input[data-line]");
+  const inp = tr.querySelector("input.val[data-line]");
   const value = inp ? inp.value.trim() : "";
   if (action === "write" && value === "") { inp.focus(); return; }
   tr.classList.add("busy"); tr.querySelectorAll("button").forEach(b => b.disabled = true);
@@ -460,6 +578,7 @@ async function rowAction(line, action) {
     const d = await post("api/single", { ...pt, action, line, address_base: addressBase,
                                          write_value: action === "write" ? value : null });
     results[line] = { ...p, action, ...d };
+    haAuto(line);
     if (action === "write" && d.status === "ok" && inp) inp.classList.remove("changed");
     updateRow(line); updateCounts(); pollLog();
     $("exportBtn").classList.remove("hidden");
@@ -518,7 +637,7 @@ function batchRunning(on, total) {
       try {
         const d = await api(`api/batch/status?since=${seen}`);
         seen += d.results.length;
-        d.results.forEach(r => { results[r.line] = r; });
+        d.results.forEach(r => { results[r.line] = r; haAuto(r.line); });
         $("prog").value = seen;
         $("progText").textContent = `${seen} / ${total}`;
         d.results.forEach(r => updateRow(r.line));
@@ -535,6 +654,99 @@ function batchRunning(on, total) {
     }, 400);
   }
 }
+
+
+// --- Home Assistant -----------------------------------------------------
+function haAuto(line) {
+  // funktionierende Register automatisch anhaken, solange der Nutzer die Zeile nicht selbst geaendert hat
+  if (haTouched.has(line)) return;
+  const r = results[line];
+  if (r && r.status === "ok") haSel.add(line); else haSel.delete(line);
+  const cb = document.querySelector(`.ha-sel[data-line="${line}"]`);
+  if (cb) cb.checked = haSel.has(line);
+  haUpdateCount();
+}
+function haUpdateCount() {
+  $("haCount").textContent = `${haSel.size} ausgewählt`;
+  $("haWriteBtn").disabled = !haSel.size; $("haPreviewBtn").disabled = !haSel.size;
+}
+$("tbody").addEventListener("change", (e) => {
+  if (!e.target.matches(".ha-sel")) return;
+  const line = Number(e.target.dataset.line);
+  haTouched.add(line);
+  if (e.target.checked) haSel.add(line); else haSel.delete(line);
+  haUpdateCount();
+});
+$("haAll").onchange = (e) => {
+  points.forEach(p => {
+    const ok = results[p.line] && results[p.line].status === "ok";
+    haTouched.add(p.line);
+    if (e.target.checked && ok) haSel.add(p.line); else haSel.delete(p.line);
+  });
+  document.querySelectorAll(".ha-sel").forEach(cb => cb.checked = haSel.has(Number(cb.dataset.line)));
+  haUpdateCount();
+};
+
+async function haRefresh() {
+  const box = $("haState");
+  try {
+    const st = await api("api/ha/status");
+    $("haPath").textContent = st.package_file.replace(/^\/homeassistant/, "/config");
+    const msgs = [];
+    if (!st.available) msgs.push(esc(st.message));
+    else {
+      if (!st.writable) msgs.push("Keine Schreibrechte auf die Home-Assistant-Konfiguration.");
+      if (st.packages === null) msgs.push(`<b>Einmalig nötig:</b> In <code>configuration.yaml</code> Packages aktivieren, sonst lädt HA die Datei nicht:<pre style="margin:6px 0">homeassistant:\n  packages: !include_dir_named packages</pre>Steht dort schon ein <code>homeassistant:</code>-Abschnitt, nur die Zeile <code>packages: ...</code> darunter ergänzen.`);
+      else if (String(st.packages).startsWith("other:")) msgs.push(`Packages sind auf den Ordner <code>${esc(st.packages.slice(6))}</code> eingestellt. Die Datei wird aber in <code>packages/</code> geschrieben, bitte den Ordner anpassen oder die Datei verschieben.`);
+      if (st.has_own_modbus) msgs.push("In <code>configuration.yaml</code> gibt es schon einen <code>modbus:</code>-Abschnitt. Nutzt er denselben Adapter, gibt es zwei Zugriffe auf einen Port. Dann bitte den alten Eintrag für diesen Port entfernen.");
+      if (st.foreign_file) msgs.push(`<code>packages/modbus_tester.yaml</code> gibt es schon und stammt nicht vom Tester. Sie wird nicht überschrieben.`);
+    }
+    box.innerHTML = msgs.join("<br><br>");
+    box.classList.toggle("hidden", !msgs.length);
+    $("haWriteBtn").dataset.blocked = (!st.available || !st.writable || st.foreign_file) ? "1" : "";
+  } catch (e) { box.textContent = e.message; box.classList.remove("hidden"); }
+}
+
+function haBody() {
+  return { lines: [...haSel].sort((a, b) => a - b), address_base: addressBase, scan_interval: Number($("haScan").value) || 30 };
+}
+function haShowNotes(notes) {
+  $("haNotes").classList.toggle("hidden", !notes.length);
+  $("haNotes").innerHTML = notes.map(esc).join("<br>");
+}
+$("haPreviewBtn").onclick = async () => {
+  try {
+    const d = await post("api/ha/preview", haBody());
+    $("haYaml").textContent = d.yaml; $("haYaml").classList.remove("hidden");
+    haShowNotes(d.notes);
+  } catch (e) { $("haResult").innerHTML = `<span class="pill err">Fehler</span> ${esc(e.message)}`; $("haResult").classList.remove("hidden"); }
+};
+$("haWriteBtn").onclick = async () => {
+  const b = $("haWriteBtn"), out = $("haResult");
+  out.classList.remove("hidden");
+  if (b.dataset.blocked === "1") { await haRefresh(); out.innerHTML = '<span class="pill err">Nicht möglich</span> Siehe Hinweis oben.'; return; }
+  if (b.dataset.armed !== "1") {
+    b.dataset.armed = "1"; b.textContent = `Wirklich ${haSel.size} Register schreiben?`;
+    setTimeout(() => { b.dataset.armed = ""; b.textContent = "In HA schreiben"; }, 4000);
+    return;
+  }
+  b.dataset.armed = ""; b.textContent = "In HA schreiben";
+  try {
+    const d = await post("api/ha/write", haBody());
+    const path = d.path.replace(/^\/homeassistant/, "/config");
+    haShowNotes(d.notes);
+    out.innerHTML = `<span class="pill ok">Gespeichert</span> ${esc(path)}${d.backup ? `\nAlte Version gesichert: ${esc(d.backup.replace(/^\/homeassistant/, "/config"))}` : ""}
+
+<b>So geht es weiter:</b>
+1. ${d.status.packages === null ? "Packages in configuration.yaml aktivieren (siehe Hinweis oben)." : "Packages sind aktiv, nichts weiter nötig."}
+2. Einstellungen › System › Neu starten › „Konfiguration prüfen“ (oder Entwicklerwerkzeuge › YAML › Konfiguration prüfen).
+3. Diesen Tester mit „Trennen“ vom Adapter lösen und das Add-on stoppen.
+4. Home Assistant neu starten. Die Sensoren heißen dann so wie in deiner Liste.`;
+    haRefresh();
+    const y = await post("api/ha/preview", haBody());
+    $("haYaml").textContent = y.yaml; $("haYaml").classList.remove("hidden");
+  } catch (e) { out.innerHTML = `<span class="pill err">Fehler</span> ${esc(e.message)}`; }
+};
 
 loadPorts().catch(e => alertBox(e.message));
 </script>

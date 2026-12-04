@@ -1,5 +1,5 @@
 name: Modbus RTU Tester
-version: "0.2.0"
+version: "0.3.0"
 slug: modbus_tester
 description: Grafische Testoberfläche für USB-Modbus-RTU-Adapter mit CSV/Excel-Massentest
 url: https://github.com/stefanharm/HA_modbustester
@@ -15,3 +15,6 @@ panel_icon: mdi:serial-port
 panel_title: Modbus Tester
 uart: true
 usb: true
+map:
+  - type: homeassistant_config
+    read_only: false
