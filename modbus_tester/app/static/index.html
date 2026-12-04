@@ -62,6 +62,11 @@
   th { position: sticky; top: 0; background: var(--card); font-weight: 600; z-index: 1; }
   td.mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
   td.msg { white-space: normal; min-width: 180px; color: var(--muted); }
+  td.act { display: flex; gap: 6px; align-items: center; }
+  td.act input { width: 110px; padding: 4px 6px; }
+  td.act button { padding: 4px 10px; }
+  td.act input.changed { border-color: var(--accent); }
+  tr.busy td { opacity: .6; }
   progress { width: 220px; height: 10px; }
   .summary { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .warnbox { margin-top: 10px; padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn);
@@ -153,7 +158,7 @@
   </div>
 
   <section class="card">
-    <h2>Massentest aus CSV oder Excel</h2>
+    <h2>Registerliste und Massentest (CSV oder Excel)</h2>
     <div class="row">
       <label>Datei (.csv oder .xlsx) <input id="file" type="file" accept=".csv,.txt,.xlsx,.xlsm"></label>
       <a href="api/example.csv" download style="align-self:center">Beispiel-CSV herunterladen</a>
@@ -175,7 +180,7 @@
     <div id="batchCtl" class="hidden" style="margin-top:12px">
       <div class="row">
         <label>Pause zwischen Anfragen (ms) <input id="delay" type="number" min="0" value="50" style="width:90px"></label>
-        <label class="inline"><input type="checkbox" id="allowWrite"> Schreibwerte wirklich senden</label>
+        <label class="inline"><input type="checkbox" id="allowWrite"> Schreibwerte aus der Datei senden</label>
         <button id="startBtn" class="primary">Test starten</button>
         <button id="retryBtn" class="hidden">Nur Fehler wiederholen</button>
         <button id="stopBtn" class="danger hidden">Abbrechen</button>
@@ -187,13 +192,14 @@
         <span id="cntOk" class="pill ok hidden"></span>
         <span id="cntTo" class="pill warn hidden"></span>
         <span id="cntErr" class="pill err hidden"></span>
-        <label class="inline" style="margin-left:auto"><input type="checkbox" id="onlyErr"> nur Fehler zeigen</label>
+        <label class="inline" style="margin-left:auto"><input type="checkbox" id="onlyWritable"> nur beschreibbare</label>
+        <label class="inline"><input type="checkbox" id="onlyErr"> nur Fehler zeigen</label>
       </div>
       <div class="tablewrap">
         <table>
           <thead><tr>
             <th>Zeile</th><th>Name</th><th>Slave</th><th>Adresse</th><th>Typ</th><th>Datentyp</th>
-            <th>Faktor</th><th>Schreibwert</th><th>Status</th><th>Wert</th><th>Rohwert</th><th>ms</th><th>Meldung</th>
+            <th>Faktor</th><th>Aktueller Wert</th><th>Neuer Wert</th><th>Status</th><th>Rohwert</th><th>ms</th><th>Meldung</th>
           </tr></thead>
           <tbody id="tbody"></tbody>
         </table>
@@ -204,6 +210,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
+let batchActive = false;
 let addressBase = 0, connected = false, logSeq = 0, points = [], results = {}, polling = null;
 
 try { const b = localStorage.getItem("mbt_base"); if (b === "1") addressBase = 1; } catch (e) {}
@@ -360,7 +367,7 @@ $("loadBtn").onclick = async () => {
   fd.append("default_word_order", $("dWo").value);
   try {
     const d = await api("api/batch/upload", { method: "POST", body: fd });
-    points = d.points; results = {};
+    points = d.points; results = {}; drafts = {};
     const w = $("warnings");
     w.classList.toggle("hidden", !d.warnings.length);
     w.innerHTML = d.warnings.length ? `<b>${d.warnings.length} Zeile(n) übersprungen:</b><br>` + d.warnings.map(esc).join("<br>") : "";
@@ -380,20 +387,85 @@ function statusPill(r) {
   return '<span class="pill err">Fehler</span>';
 }
 
-function renderTable() {
-  const onlyErr = $("onlyErr").checked;
-  const rows = points.filter(p => !onlyErr || (results[p.line] && results[p.line].status !== "ok"));
-  $("tbody").innerHTML = rows.map(p => {
-    const r = results[p.line];
-    return `<tr id="row-${p.line}">
-      <td>${p.line}</td><td>${esc(p.name)}</td><td>${p.slave_id}</td><td class="mono">${p.address}</td>
-      <td>${p.reg_type}</td><td>${["coil","discrete"].includes(p.reg_type) ? "bit" : esc(p.datatype) + (p.datatype === "string" ? `(${p.count || 1})` : "")}</td>
-      <td>${p.factor !== 1 ? p.factor : ""}</td><td>${esc(p.write_value ?? "")}</td>
-      <td>${statusPill(r)}</td><td class="mono">${esc(r ? r.value : "")}</td>
-      <td class="mono">${esc(r ? r.raw : "")}</td><td>${r ? r.ms : ""}</td><td class="msg">${esc(r ? r.message : "")}</td></tr>`;
-  }).join("");
+const isWritable = (p) => p.reg_type === "holding" || p.reg_type === "coil";
+let drafts = {};  // Zeile -> eingetippter Wert (bleibt beim Neuzeichnen erhalten)
+
+function resultCells(p) {
+  const r = results[p.line];
+  return {
+    status: statusPill(r),
+    value: esc(r ? (r.action === "write" && r.readback !== undefined ? r.readback : r.value) : ""),
+    raw: esc(r ? r.raw : ""), ms: r ? r.ms : "", msg: esc(r ? r.message : ""),
+  };
 }
+
+function rowHtml(p) {
+  const c = resultCells(p);
+  const draft = drafts[p.line] ?? (p.write_value ?? "");
+  const act = isWritable(p)
+    ? `<input type="text" data-line="${p.line}" value="${esc(draft)}" placeholder="${p.reg_type === "coil" ? "0 / 1" : "Wert"}">
+       <button class="primary" data-act="write" data-line="${p.line}">Senden</button>
+       <button data-act="read" data-line="${p.line}">Lesen</button>`
+    : `<button data-act="read" data-line="${p.line}">Lesen</button>`;
+  return `<tr id="row-${p.line}">
+    <td>${p.line}</td><td>${esc(p.name)}</td><td>${p.slave_id}</td><td class="mono">${p.address}</td>
+    <td>${p.reg_type}</td><td>${["coil","discrete"].includes(p.reg_type) ? "bit" : esc(p.datatype) + (p.datatype === "string" ? `(${p.count || 1})` : "")}</td>
+    <td>${p.factor !== 1 ? p.factor : ""}</td>
+    <td class="mono c-value">${c.value}</td>
+    <td class="act">${act}</td>
+    <td class="c-status">${c.status}</td>
+    <td class="mono c-raw">${c.raw}</td><td class="c-ms">${c.ms}</td><td class="msg c-msg">${c.msg}</td></tr>`;
+}
+
+function renderTable() {
+  const onlyErr = $("onlyErr").checked, onlyW = $("onlyWritable").checked;
+  const rows = points.filter(p => (!onlyErr || (results[p.line] && results[p.line].status !== "ok")) && (!onlyW || isWritable(p)));
+  $("tbody").innerHTML = rows.map(rowHtml).join("");
+}
+
+// Nur die Ergebniszellen einer Zeile aktualisieren, Eingabefeld bleibt unberuehrt
+function updateRow(line) {
+  const tr = document.getElementById(`row-${line}`), p = points.find(x => x.line === line);
+  if (!tr || !p) return;
+  const c = resultCells(p);
+  tr.querySelector(".c-status").innerHTML = c.status; tr.querySelector(".c-value").innerHTML = c.value;
+  tr.querySelector(".c-raw").innerHTML = c.raw; tr.querySelector(".c-ms").textContent = c.ms;
+  tr.querySelector(".c-msg").innerHTML = c.msg;
+}
+
 $("onlyErr").onchange = renderTable;
+$("onlyWritable").onchange = renderTable;
+
+$("tbody").addEventListener("input", (e) => {
+  if (e.target.matches("input[data-line]")) { drafts[Number(e.target.dataset.line)] = e.target.value; e.target.classList.add("changed"); }
+});
+$("tbody").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches("input[data-line]")) rowAction(Number(e.target.dataset.line), "write");
+});
+$("tbody").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (b) rowAction(Number(b.dataset.line), b.dataset.act);
+});
+
+async function rowAction(line, action) {
+  const p = points.find(x => x.line === line), tr = document.getElementById(`row-${line}`);
+  if (!p || !tr) return;
+  if (!connected) { alertBox("Nicht verbunden. Bitte zuerst oben verbinden."); return; }
+  const inp = tr.querySelector("input[data-line]");
+  const value = inp ? inp.value.trim() : "";
+  if (action === "write" && value === "") { inp.focus(); return; }
+  tr.classList.add("busy"); tr.querySelectorAll("button").forEach(b => b.disabled = true);
+  try {
+    const { line: _l, ...pt } = p;
+    const d = await post("api/single", { ...pt, action, line, address_base: addressBase,
+                                         write_value: action === "write" ? value : null });
+    results[line] = { ...p, action, ...d };
+    if (action === "write" && d.status === "ok" && inp) inp.classList.remove("changed");
+    updateRow(line); updateCounts(); pollLog();
+    $("exportBtn").classList.remove("hidden");
+  } catch (e) { alertBox(e.message); }
+  finally { tr.classList.remove("busy"); tr.querySelectorAll("button").forEach(b => b.disabled = batchActive); }
+}
 
 function updateCounts() {
   const vals = Object.values(results);
@@ -436,6 +508,8 @@ function batchRunning(on, total) {
   $("startBtn").disabled = on; $("loadBtn").disabled = on; $("retryBtn").disabled = on;
   $("readBtn").disabled = on; $("writeBtn").disabled = on || ["input", "discrete"].includes($("sType").value);
   $("stopBtn").classList.toggle("hidden", !on);
+  batchActive = on;
+  document.querySelectorAll("#tbody button").forEach(b => b.disabled = on);
   if (on) {
     let seen = 0;
     $("prog").max = Math.max(1, total);
@@ -447,9 +521,11 @@ function batchRunning(on, total) {
         d.results.forEach(r => { results[r.line] = r; });
         $("prog").value = seen;
         $("progText").textContent = `${seen} / ${total}`;
-        if (d.results.length) { renderTable(); updateCounts(); }
+        d.results.forEach(r => updateRow(r.line));
+        if (d.results.length) updateCounts();
         if (!d.running) {
           clearInterval(polling); polling = null; batchRunning(false);
+          if ($("onlyErr").checked) renderTable();
           $("progText").textContent = `fertig: ${seen} / ${total}`;
           $("exportBtn").classList.remove("hidden");
           const anyFail = Object.values(results).some(r => r.status !== "ok");

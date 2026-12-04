@@ -512,14 +512,25 @@ def api_disconnect() -> dict[str, Any]:
 class SingleRequest(Point):
     action: str = "read"
     address_base: int = 0
+    line: int | None = None  # gesetzt, wenn aus der Registerliste gesendet wird
 
 
 @app.post("/api/single")
 def api_single(req: SingleRequest) -> dict[str, Any]:
     if batch.running:
         raise HTTPException(409, "Massentest laeuft gerade, bitte warten oder abbrechen")
-    p = Point(**req.model_dump(exclude={"action", "address_base"}))
-    return execute(p, req.address_base, "write" if req.action == "write" else "read")
+    p = Point(**req.model_dump(exclude={"action", "address_base", "line"}))
+    action = "write" if req.action == "write" else "read"
+    res = execute(p, req.address_base, action)
+    if req.line is not None:
+        # Ergebnis in die Liste uebernehmen, damit es auch im Export landet
+        pt = next((x for x in batch.points if x["line"] == req.line), None)
+        if pt is not None:
+            row = {**pt, "action": action, **res}
+            if action == "write":
+                row["write_value"] = p.write_value
+            batch.latest[req.line] = row
+    return res
 
 
 @app.get("/api/traffic")

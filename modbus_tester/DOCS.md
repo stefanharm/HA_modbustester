@@ -47,6 +47,15 @@ Pro Zeile siehst du:
 - **Timeout**: keine Antwort. Meist falsche Slave-ID, Baudrate/Parität oder Verkabelung (A/B vertauscht).
 - **Modbus-Fehler**: Gerät hat geantwortet, aber abgelehnt, z.B. *Illegal Data Address (02)* = diese Adresse gibt es nicht.
 
+### Werte aus der Liste schreiben
+
+Nach dem Laden zeigt die Tabelle jedes Register als Zeile. Bei beschreibbaren
+Registern (holding, coil) gibt es ein Feld **Neuer Wert** mit den Knöpfen
+**Senden** und **Lesen**. Wert eintippen und *Senden* klicken (oder Enter
+drücken). Danach wird zurückgelesen und unter *Aktueller Wert* angezeigt. Ist in
+der Datei ein `schreibwert` eingetragen, steht er schon vorausgefüllt im Feld.
+Mit *nur beschreibbare* blendest du die reinen Leseregister aus.
+
 *Nur Fehler wiederholen* testet nur die fehlgeschlagenen Zeilen noch einmal.
 *Ergebnis als CSV* exportiert alles mit `;` als Trennzeichen und Dezimalkomma,
 so dass es direkt in ein deutsches Excel passt.
