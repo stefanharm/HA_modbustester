@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modbus RTU Tester</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --text: #1d2330; --muted: #667085; --border: #d8dce3;
+    --accent: #03a9f4; --accent-text: #ffffff; --ok: #1a7f37; --ok-bg: #e6f4ea;
+    --err: #b42318; --err-bg: #fdecea; --warn: #9a6700; --warn-bg: #fff4d6; --mono-bg: #f0f2f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111318; --card: #1c1f26; --text: #e6e8ec; --muted: #9aa3b2; --border: #2e333d;
+      --accent: #29b6f6; --accent-text: #0b1520; --ok: #5bd17a; --ok-bg: #16301f;
+      --err: #ff7b6b; --err-bg: #3a1a17; --warn: #f2c94c; --warn-bg: #3a3113; --mono-bg: #14161b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+           padding: 12px 16px; background: var(--card); border-bottom: 1px solid var(--border);
+           position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 17px; margin: 0; margin-right: auto; }
+  main { max-width: 1300px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .row > label { min-width: 0; max-width: 100%; }
+  select { max-width: 100%; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+  label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+  label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
+  input, select, button { font: inherit; color: var(--text); }
+  input[type=text], input[type=number], select {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; min-width: 0; }
+  input[type=number] { width: 100px; }
+  button { background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+           padding: 7px 14px; cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+  button.danger { border-color: var(--err); color: var(--err); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.err { background: var(--err-bg); color: var(--err); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); }
+  .pill.idle { background: var(--mono-bg); color: var(--muted); }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 6px 12px; }
+  .seg button.on { background: var(--accent); color: var(--accent-text); }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+  .result { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--mono-bg);
+            font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+  .log { height: 260px; overflow: auto; background: var(--mono-bg); border-radius: 8px; padding: 8px;
+         font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  .log .TX { color: var(--accent); } .log .RX { color: var(--ok); } .log .note { color: var(--muted); }
+  .tablewrap { overflow: auto; max-height: 560px; border: 1px solid var(--border); border-radius: 8px; margin-top: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+  th { position: sticky; top: 0; background: var(--card); font-weight: 600; z-index: 1; }
+  td.mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  td.msg { white-space: normal; min-width: 180px; color: var(--muted); }
+  progress { width: 220px; height: 10px; }
+  .summary { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .warnbox { margin-top: 10px; padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn);
+             font-size: 13px; max-height: 120px; overflow: auto; }
+  .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Modbus RTU Tester</h1>
+  <span>Adressbasis</span>
+  <div class="seg" id="baseSeg" title="Ab 0: Adresse wird so gesendet, wie sie eingetragen ist. Ab 1: vor dem Senden wird 1 abgezogen.">
+    <button data-base="0" class="on">ab 0</button><button data-base="1">ab 1</button>
+  </div>
+  <span id="connPill" class="pill idle">getrennt</span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Verbindung</h2>
+    <div class="row">
+      <label style="flex:1 1 220px">Port
+        <input id="port" type="text" list="portList" placeholder="/dev/ttyUSB0 oder aus Liste wählen" autocomplete="off">
+        <datalist id="portList"></datalist>
+      </label>
+      <button id="refreshPorts" title="Ports neu suchen">&#8635;</button>
+      <label>Baudrate
+        <select id="baud">
+          <option>1200</option><option>2400</option><option>4800</option><option selected>9600</option>
+          <option>19200</option><option>38400</option><option>57600</option><option>115200</option>
+        </select>
+      </label>
+      <label>Parität
+        <select id="parity"><option value="N" selected>keine (N)</option><option value="E">gerade (E)</option><option value="O">ungerade (O)</option></select>
+      </label>
+      <label>Datenbits <select id="bytesize"><option>7</option><option selected>8</option></select></label>
+      <label>Stoppbits <select id="stopbits"><option selected>1</option><option>2</option></select></label>
+      <label>Timeout (s) <input id="timeout" type="number" step="0.1" min="0.1" value="1"></label>
+      <label>Wiederholungen <input id="retries" type="number" min="0" max="5" value="0" style="width:70px"></label>
+      <button id="connectBtn" class="primary">Verbinden</button>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>Einzeltest</h2>
+      <div class="row">
+        <label>Slave-ID <input id="sSlave" type="number" min="0" max="247" value="1" style="width:80px"></label>
+        <label>Adresse <input id="sAddr" type="text" value="0" style="width:100px" placeholder="z.B. 100 oder 0x64"></label>
+        <label>Typ
+          <select id="sType">
+            <option value="holding">Holding-Register (FC3/6/16)</option>
+            <option value="input">Input-Register (FC4)</option>
+            <option value="coil">Coil (FC1/5)</option>
+            <option value="discrete">Discrete Input (FC2)</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label>Datentyp
+          <select id="sDtype">
+            <option>uint16</option><option>int16</option><option>uint32</option><option>int32</option>
+            <option>float32</option><option>uint64</option><option>int64</option><option>float64</option><option>string</option>
+          </select>
+        </label>
+        <label id="sCountWrap" class="hidden">Anzahl Register <input id="sCount" type="number" min="1" max="125" value="8" style="width:80px"></label>
+        <label>Wortfolge
+          <select id="sWo"><option value="big">big (AB CD)</option><option value="little">little (CD AB)</option></select>
+        </label>
+        <label>Faktor <input id="sFactor" type="text" value="1" style="width:70px"></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="readBtn" class="primary">Lesen</button>
+        <label>Schreibwert <input id="sValue" type="text" style="width:130px" placeholder="z.B. 21.5 oder 1"></label>
+        <button id="writeBtn">Schreiben</button>
+      </div>
+      <div id="sResult" class="result">Noch keine Anfrage.</div>
+    </section>
+
+    <section class="card">
+      <h2 style="display:flex;align-items:center;gap:10px">Busverkehr (Hex)
+        <label class="inline" style="margin-left:auto;font-weight:400"><input type="checkbox" id="logFollow" checked> mitlaufen</label>
+        <button id="logClear" style="padding:3px 10px">Leeren</button>
+      </h2>
+      <div id="log" class="log"></div>
+      <p class="hint">TX = gesendet, RX = empfangen. Die letzten 500 Einträge werden gezeigt.</p>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Massentest aus CSV oder Excel</h2>
+    <div class="row">
+      <label>Datei (.csv oder .xlsx) <input id="file" type="file" accept=".csv,.txt,.xlsx,.xlsm"></label>
+      <a href="api/example.csv" download style="align-self:center">Beispiel-CSV herunterladen</a>
+    </div>
+    <p class="hint">Spalten: <code>name; slave_id; adresse; typ; datentyp; anzahl; faktor; wortfolge; schreibwert</code>. Nur <code>adresse</code> ist Pflicht, fehlende Werte kommen aus den Vorgaben unten. Die Kopfzeile darf auch weiter unten stehen (z.B. unter einem Titel in Excel); es wird das erste Tabellenblatt gelesen.</p>
+    <div class="row" style="margin-top:8px">
+      <label>Vorgabe Slave-ID <input id="dSlave" type="number" min="0" max="247" value="1" style="width:80px"></label>
+      <label>Vorgabe Typ
+        <select id="dType"><option value="holding">holding</option><option value="input">input</option><option value="coil">coil</option><option value="discrete">discrete</option></select>
+      </label>
+      <label>Vorgabe Datentyp
+        <select id="dDtype"><option>uint16</option><option>int16</option><option>uint32</option><option>int32</option><option>float32</option></select>
+      </label>
+      <label>Vorgabe Wortfolge <select id="dWo"><option value="big">big</option><option value="little">little</option></select></label>
+      <button id="loadBtn">Datei laden</button>
+    </div>
+    <div id="warnings" class="warnbox hidden"></div>
+
+    <div id="batchCtl" class="hidden" style="margin-top:12px">
+      <div class="row">
+        <label>Pause zwischen Anfragen (ms) <input id="delay" type="number" min="0" value="50" style="width:90px"></label>
+        <label class="inline"><input type="checkbox" id="allowWrite"> Schreibwerte wirklich senden</label>
+        <button id="startBtn" class="primary">Test starten</button>
+        <button id="retryBtn" class="hidden">Nur Fehler wiederholen</button>
+        <button id="stopBtn" class="danger hidden">Abbrechen</button>
+        <button id="exportBtn" class="hidden">Ergebnis als CSV</button>
+      </div>
+      <div class="summary" style="margin-top:10px">
+        <progress id="prog" max="1" value="0"></progress>
+        <span id="progText"></span>
+        <span id="cntOk" class="pill ok hidden"></span>
+        <span id="cntTo" class="pill warn hidden"></span>
+        <span id="cntErr" class="pill err hidden"></span>
+        <label class="inline" style="margin-left:auto"><input type="checkbox" id="onlyErr"> nur Fehler zeigen</label>
+      </div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr>
+            <th>Zeile</th><th>Name</th><th>Slave</th><th>Adresse</th><th>Typ</th><th>Datentyp</th>
+            <th>Faktor</th><th>Schreibwert</th><th>Status</th><th>Wert</th><th>Rohwert</th><th>ms</th><th>Meldung</th>
+          </tr></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let addressBase = 0, connected = false, logSeq = 0, points = [], results = {}, polling = null;
+
+try { const b = localStorage.getItem("mbt_base"); if (b === "1") addressBase = 1; } catch (e) {}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  let body = null;
+  try { body = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((body && body.detail) ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)) : r.statusText);
+  return body;
+}
+const post = (path, data) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data || {}) });
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function renderBase() {
+  document.querySelectorAll("#baseSeg button").forEach(b => b.classList.toggle("on", Number(b.dataset.base) === addressBase));
+}
+document.querySelectorAll("#baseSeg button").forEach(b => b.onclick = () => {
+  addressBase = Number(b.dataset.base); renderBase();
+  try { localStorage.setItem("mbt_base", String(addressBase)); } catch (e) {}
+});
+renderBase();
+
+function setConnected(c, settings) {
+  connected = c;
+  const pill = $("connPill");
+  pill.className = "pill " + (c ? "ok" : "idle");
+  pill.textContent = c ? `verbunden: ${settings.port.split("/").pop()} @ ${settings.baudrate}` : "getrennt";
+  $("connectBtn").textContent = c ? "Trennen" : "Verbinden";
+  $("connectBtn").classList.toggle("primary", !c);
+}
+
+async function loadPorts() {
+  const d = await api("api/ports");
+  const list = $("portList"), inp = $("port");
+  list.innerHTML = "";
+  d.ports.forEach(p => { const o = document.createElement("option"); o.value = p.device; o.label = p.label; list.appendChild(o); });
+  if (d.settings && d.settings.port) inp.value = d.settings.port;
+  else if (!inp.value && d.ports.length) inp.value = d.ports[0].device;
+  inp.placeholder = d.ports.length ? "Port wählen" : "kein Port gefunden - Pfad eintippen";
+  if (d.connected && d.settings) {
+    $("baud").value = d.settings.baudrate; $("parity").value = d.settings.parity;
+    $("stopbits").value = d.settings.stopbits; $("bytesize").value = d.settings.bytesize;
+    $("timeout").value = d.settings.timeout; $("retries").value = d.settings.retries;
+  }
+  setConnected(d.connected, d.settings);
+}
+$("refreshPorts").onclick = () => loadPorts().catch(e => alertBox(e.message));
+
+$("connectBtn").onclick = async () => {
+  try {
+    if (connected) { await post("api/disconnect"); setConnected(false); return; }
+    if (!$("port").value.trim()) throw new Error("Kein Port ausgewählt");
+    const d = await post("api/connect", {
+      port: $("port").value.trim(), baudrate: Number($("baud").value), parity: $("parity").value,
+      stopbits: Number($("stopbits").value), bytesize: Number($("bytesize").value),
+      timeout: Number($("timeout").value), retries: Number($("retries").value),
+    });
+    setConnected(true, d.settings);
+  } catch (e) { alertBox(e.message); }
+};
+
+function alertBox(msg) {
+  const r = $("sResult");
+  r.innerHTML = `<span class="pill err">Fehler</span> ${esc(msg)}`;
+  r.scrollIntoView({ block: "nearest" });
+}
+
+// --- Einzeltest ---------------------------------------------------------
+function syncSingleFields() {
+  const bit = ["coil", "discrete"].includes($("sType").value);
+  $("sDtype").disabled = bit; $("sWo").disabled = bit; $("sFactor").disabled = bit;
+  $("sCountWrap").classList.toggle("hidden", bit || $("sDtype").value !== "string");
+  $("writeBtn").disabled = ["input", "discrete"].includes($("sType").value);
+  $("sValue").disabled = $("writeBtn").disabled;
+}
+$("sType").onchange = syncSingleFields; $("sDtype").onchange = syncSingleFields; syncSingleFields();
+
+function parseAddr(s) {
+  s = String(s).trim();
+  const n = s.toLowerCase().startsWith("0x") ? parseInt(s, 16) : parseInt(s, 10);
+  if (isNaN(n)) throw new Error("Ungültige Adresse");
+  return n;
+}
+
+async function single(action) {
+  const r = $("sResult");
+  try {
+    const body = {
+      action, address_base: addressBase,
+      slave_id: Number($("sSlave").value), address: parseAddr($("sAddr").value),
+      reg_type: $("sType").value, datatype: $("sDtype").value,
+      count: $("sDtype").value === "string" ? Number($("sCount").value) : null,
+      word_order: $("sWo").value, factor: Number(String($("sFactor").value).replace(",", ".")) || 1,
+      write_value: action === "write" ? $("sValue").value : null,
+    };
+    r.textContent = action === "write" ? "Schreibe ..." : "Lese ...";
+    const d = await post("api/single", body);
+    const pill = d.status === "ok" ? '<span class="pill ok">OK</span>' :
+                 d.status === "timeout" ? '<span class="pill warn">Timeout</span>' : '<span class="pill err">Fehler</span>';
+    let txt = `${pill}  ${d.ms} ms\n`;
+    if (d.status === "ok") {
+      txt += action === "write" ? `Gesendet:  ${esc(d.raw)}\n${esc(d.message)}` : `Wert:      ${esc(d.value)}\nRohwert:   ${esc(d.raw)}`;
+    } else txt += esc(d.message);
+    r.innerHTML = txt;
+    pollLog();
+  } catch (e) { alertBox(e.message); }
+}
+$("readBtn").onclick = () => single("read");
+$("writeBtn").onclick = () => {
+  if (!confirmWrite()) return;
+  single("write");
+};
+function confirmWrite() {
+  // bewusst kein confirm()-Dialog: zweimal klicken bestätigt
+  const b = $("writeBtn");
+  if (b.dataset.armed === "1") { b.dataset.armed = ""; b.textContent = "Schreiben"; return true; }
+  b.dataset.armed = "1"; b.textContent = "Wirklich schreiben?";
+  setTimeout(() => { b.dataset.armed = ""; b.textContent = "Schreiben"; }, 3000);
+  return false;
+}
+
+// --- Busverkehr ---------------------------------------------------------
+async function pollLog() {
+  try {
+    const d = await api(`api/traffic?since=${logSeq}`);
+    if (!d.entries.length) return;
+    const log = $("log");
+    const frag = document.createDocumentFragment();
+    d.entries.forEach(e => {
+      logSeq = Math.max(logSeq, e.seq);
+      const div = document.createElement("div");
+      div.className = e.dir === "--" ? "note" : e.dir;
+      div.textContent = `${e.time}  ${e.dir}  ${e.hex}`;
+      frag.appendChild(div);
+    });
+    log.appendChild(frag);
+    while (log.childNodes.length > 500) log.removeChild(log.firstChild);
+    if ($("logFollow").checked) log.scrollTop = log.scrollHeight;
+  } catch (e) {}
+}
+$("logClear").onclick = async () => { await post("api/traffic/clear"); $("log").innerHTML = ""; };
+setInterval(pollLog, 1000);
+
+// --- Massentest ---------------------------------------------------------
+$("loadBtn").onclick = async () => {
+  const f = $("file").files[0];
+  if (!f) { alertBox("Bitte zuerst eine Datei auswählen"); return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  fd.append("default_slave_id", $("dSlave").value);
+  fd.append("default_reg_type", $("dType").value);
+  fd.append("default_datatype", $("dDtype").value);
+  fd.append("default_word_order", $("dWo").value);
+  try {
+    const d = await api("api/batch/upload", { method: "POST", body: fd });
+    points = d.points; results = {};
+    const w = $("warnings");
+    w.classList.toggle("hidden", !d.warnings.length);
+    w.innerHTML = d.warnings.length ? `<b>${d.warnings.length} Zeile(n) übersprungen:</b><br>` + d.warnings.map(esc).join("<br>") : "";
+    $("batchCtl").classList.remove("hidden");
+    $("progText").textContent = `${points.length} Einträge geladen`;
+    $("prog").max = Math.max(1, points.length); $("prog").value = 0;
+    $("exportBtn").classList.add("hidden"); $("retryBtn").classList.add("hidden");
+    renderTable(); updateCounts();
+  } catch (e) { alertBox(e.message); }
+};
+
+function statusPill(r) {
+  if (!r) return '<span class="pill idle">offen</span>';
+  if (r.status === "ok") return `<span class="pill ok">${r.action === "write" ? "geschrieben" : "OK"}</span>`;
+  if (r.status === "timeout") return '<span class="pill warn">Timeout</span>';
+  if (r.status === "modbus_fehler") return '<span class="pill err">Modbus-Fehler</span>';
+  return '<span class="pill err">Fehler</span>';
+}
+
+function renderTable() {
+  const onlyErr = $("onlyErr").checked;
+  const rows = points.filter(p => !onlyErr || (results[p.line] && results[p.line].status !== "ok"));
+  $("tbody").innerHTML = rows.map(p => {
+    const r = results[p.line];
+    return `<tr id="row-${p.line}">
+      <td>${p.line}</td><td>${esc(p.name)}</td><td>${p.slave_id}</td><td class="mono">${p.address}</td>
+      <td>${p.reg_type}</td><td>${["coil","discrete"].includes(p.reg_type) ? "bit" : esc(p.datatype) + (p.datatype === "string" ? `(${p.count || 1})` : "")}</td>
+      <td>${p.factor !== 1 ? p.factor : ""}</td><td>${esc(p.write_value ?? "")}</td>
+      <td>${statusPill(r)}</td><td class="mono">${esc(r ? r.value : "")}</td>
+      <td class="mono">${esc(r ? r.raw : "")}</td><td>${r ? r.ms : ""}</td><td class="msg">${esc(r ? r.message : "")}</td></tr>`;
+  }).join("");
+}
+$("onlyErr").onchange = renderTable;
+
+function updateCounts() {
+  const vals = Object.values(results);
+  const ok = vals.filter(r => r.status === "ok").length;
+  const to = vals.filter(r => r.status === "timeout").length;
+  const err = vals.length - ok - to;
+  [["cntOk", ok, "OK"], ["cntTo", to, "Timeout"], ["cntErr", err, "Fehler"]].forEach(([id, n, t]) => {
+    $(id).classList.toggle("hidden", !vals.length); $(id).textContent = `${n} ${t}`;
+  });
+}
+
+async function startBatch(onlyLines) {
+  try {
+    if (!connected) throw new Error("Nicht verbunden. Bitte zuerst oben verbinden.");
+    const allowWrite = $("allowWrite").checked;
+    const writes = points.filter(p => p.write_value !== null && p.write_value !== "" && (!onlyLines || onlyLines.includes(p.line))).length;
+    if (allowWrite && writes && $("startBtn").dataset.armed !== "1" && !onlyLines) {
+      $("startBtn").dataset.armed = "1";
+      $("startBtn").textContent = `Wirklich starten? (${writes} Schreibvorgänge)`;
+      setTimeout(() => { $("startBtn").dataset.armed = ""; $("startBtn").textContent = "Test starten"; }, 4000);
+      return;
+    }
+    $("startBtn").dataset.armed = ""; $("startBtn").textContent = "Test starten";
+    if (onlyLines) onlyLines.forEach(l => delete results[l]); else results = {};
+    renderTable(); updateCounts();
+    await post("api/batch/start", { address_base: addressBase, allow_write: allowWrite,
+                                    delay_ms: Number($("delay").value) || 0, only_lines: onlyLines || null });
+    batchRunning(true, onlyLines ? onlyLines.length : points.length);
+  } catch (e) { alertBox(e.message); }
+}
+$("startBtn").onclick = () => startBatch(null);
+$("retryBtn").onclick = () => {
+  const failed = points.filter(p => results[p.line] && results[p.line].status !== "ok").map(p => p.line);
+  if (failed.length) startBatch(failed);
+};
+$("stopBtn").onclick = () => post("api/batch/stop");
+$("exportBtn").onclick = () => { window.location.href = "api/batch/export"; };
+
+function batchRunning(on, total) {
+  $("startBtn").disabled = on; $("loadBtn").disabled = on; $("retryBtn").disabled = on;
+  $("readBtn").disabled = on; $("writeBtn").disabled = on || ["input", "discrete"].includes($("sType").value);
+  $("stopBtn").classList.toggle("hidden", !on);
+  if (on) {
+    let seen = 0;
+    $("prog").max = Math.max(1, total);
+    clearInterval(polling);
+    polling = setInterval(async () => {
+      try {
+        const d = await api(`api/batch/status?since=${seen}`);
+        seen += d.results.length;
+        d.results.forEach(r => { results[r.line] = r; });
+        $("prog").value = seen;
+        $("progText").textContent = `${seen} / ${total}`;
+        if (d.results.length) { renderTable(); updateCounts(); }
+        if (!d.running) {
+          clearInterval(polling); polling = null; batchRunning(false);
+          $("progText").textContent = `fertig: ${seen} / ${total}`;
+          $("exportBtn").classList.remove("hidden");
+          const anyFail = Object.values(results).some(r => r.status !== "ok");
+          $("retryBtn").classList.toggle("hidden", !anyFail);
+        }
+      } catch (e) {}
+    }, 400);
+  }
+}
+
+loadPorts().catch(e => alertBox(e.message));
+</script>
+</body>
+</html>
