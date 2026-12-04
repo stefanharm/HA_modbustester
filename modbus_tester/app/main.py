@@ -24,6 +24,8 @@ from pydantic import BaseModel
 from pymodbus.client import ModbusSerialClient
 from pymodbus.exceptions import ModbusIOException
 
+import ha_yaml
+
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
 app = FastAPI(title="Modbus RTU Tester")
@@ -72,6 +74,7 @@ EXCEPTION_NAMES = {
 bus_lock = threading.RLock()
 client: ModbusSerialClient | None = None
 conn_settings: dict[str, Any] = {}
+last_settings: dict[str, Any] = {}  # bleibt nach dem Trennen erhalten (fuer YAML)
 traffic: deque[dict[str, Any]] = deque(maxlen=500)
 traffic_seq = 0
 
@@ -142,6 +145,8 @@ def connect(req: ConnectRequest) -> None:
             )
         client = c
         conn_settings = req.model_dump()
+        last_settings.clear()
+        last_settings.update(conn_settings)
         _log_note(f"Verbunden mit {req.port} ({req.baudrate} {req.bytesize}{req.parity}{req.stopbits})")
 
 
@@ -167,6 +172,8 @@ class Point(BaseModel):
     datatype: str = "uint16"
     count: int | None = None  # nur fuer string (Register) bzw. Anzahl Bits
     factor: float = 1.0
+    offset: float = 0.0  # Wert = Rohwert * Faktor + Offset
+    unit: str = ""
     word_order: str = "big"
     write_value: str | None = None
 
@@ -232,7 +239,8 @@ def read_point(p: Point, base: int) -> dict[str, Any]:
     if p.datatype == "string":
         value = str(decoded).rstrip("\x00 ")
     else:
-        value = _fmt_number(decoded * p.factor if p.factor != 1 else decoded)
+        scaled = decoded * p.factor if p.factor != 1 else decoded
+        value = _fmt_number(scaled + p.offset if p.offset else scaled)
     return {"raw": raw, "value": value}
 
 
@@ -263,6 +271,7 @@ def write_point(p: Point, base: int) -> dict[str, Any]:
                 regs = c.convert_to_registers(sval, dt)
             else:
                 num = float(int(sval, 0)) if sval.lower().startswith("0x") else float(sval)
+                num -= p.offset
                 if p.factor not in (0, 1):
                     num = num / p.factor
                 value: int | float = num if p.datatype.startswith("float") else int(round(num))
@@ -329,6 +338,8 @@ COLUMN_ALIASES = {
     "datentyp": "datatype", "datatype": "datatype", "data_type": "datatype", "format": "datatype",
     "anzahl": "count", "count": "count", "laenge": "count", "länge": "count", "length": "count",
     "faktor": "factor", "factor": "factor", "scale": "factor", "skalierung": "factor", "gain": "factor",
+    "offset": "offset", "versatz": "offset", "verschiebung": "offset",
+    "einheit": "unit", "unit": "unit", "unit_of_measurement": "unit",
     "wortfolge": "word_order", "word_order": "word_order", "wordorder": "word_order",
     "schreibwert": "write_value", "write_value": "write_value", "wert": "write_value", "value": "write_value",
 }
@@ -431,6 +442,8 @@ def parse_points(filename: str, data: bytes, defaults: dict[str, Any]) -> tuple[
                 address=address, reg_type=reg_type, datatype=dt,
                 count=int(float(rec["count"])) if rec.get("count") else None,
                 factor=factor, word_order=wo,
+                offset=float((rec.get("offset") or "0").replace(",", ".")),
+                unit=rec.get("unit", ""),
                 write_value=rec.get("write_value") or None,
             )
             points.append({"line": line_no, **p.model_dump()})
@@ -625,9 +638,9 @@ def api_batch_export(dezimal: str = "komma") -> Response:
     comma = dezimal != "punkt"
     buf = io.StringIO()
     cols = ["line", "name", "slave_id", "address", "reg_type", "datatype", "count", "factor",
-            "word_order", "write_value", "action", "status", "value", "raw", "message", "ms"]
+            "offset", "unit", "word_order", "write_value", "action", "status", "value", "raw", "message", "ms"]
     head = ["zeile", "name", "slave_id", "adresse", "typ", "datentyp", "anzahl", "faktor",
-            "wortfolge", "schreibwert", "aktion", "status", "wert", "rohwert", "meldung", "antwortzeit_ms"]
+            "offset", "einheit", "wortfolge", "schreibwert", "aktion", "status", "wert", "rohwert", "meldung", "antwortzeit_ms"]
     w = csv.writer(buf, delimiter=";")
     w.writerow(head)
     for line in sorted(batch.latest):
@@ -640,6 +653,53 @@ def api_batch_export(dezimal: str = "komma") -> Response:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# Home Assistant: YAML-Package schreiben
+# ---------------------------------------------------------------------------
+
+class HaYamlRequest(BaseModel):
+    lines: list[int]
+    address_base: int = 0
+    scan_interval: int = 30
+    overwrite_foreign: bool = False
+
+
+def _ha_yaml(req: HaYamlRequest) -> tuple[str, list[str], dict[str, Any]]:
+    conn = conn_settings or last_settings
+    if not conn:
+        raise HTTPException(400, "Keine Verbindungsdaten. Bitte einmal verbinden, damit Port und Baudrate bekannt sind.")
+    wanted = set(req.lines)
+    rows = [p for p in batch.points if p["line"] in wanted]
+    st = ha_yaml.status()
+    try:
+        text, notes = ha_yaml.build_yaml(conn, rows, req.address_base, max(1, req.scan_interval),
+                                         merge_named=st.get("packages") == "include_dir_merge_named")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return text, notes, st
+
+
+@app.get("/api/ha/status")
+def api_ha_status() -> dict[str, Any]:
+    return ha_yaml.status()
+
+
+@app.post("/api/ha/preview")
+def api_ha_preview(req: HaYamlRequest) -> dict[str, Any]:
+    text, notes, st = _ha_yaml(req)
+    return {"yaml": text, "notes": notes, "status": st}
+
+
+@app.post("/api/ha/write")
+def api_ha_write(req: HaYamlRequest) -> dict[str, Any]:
+    text, notes, _ = _ha_yaml(req)
+    try:
+        res = ha_yaml.write_package(text, req.overwrite_foreign)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {**res, "notes": notes, "status": ha_yaml.status()}
 
 
 @app.get("/api/example.csv")
