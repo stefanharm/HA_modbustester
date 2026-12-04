@@ -1,0 +1,60 @@
+# Modbus RTU Tester
+
+Grafische Testoberfläche für einen USB-zu-Modbus-RTU-Adapter (RS485). Du kannst
+einzelne Register lesen und schreiben und ganze Registerlisten aus CSV oder Excel
+auf einmal prüfen.
+
+## Bedienung
+
+1. **Adressbasis** oben rechts: `ab 0` sendet die Adresse so, wie sie eingetragen
+   ist. `ab 1` zieht vor dem Senden 1 ab (für Listen, die bei 1 anfangen zu zählen).
+   Die Einstellung gilt für Einzeltest und Massentest.
+2. **Verbindung:** Port wählen (am besten den Eintrag unter `/dev/serial/by-id/...`,
+   der bleibt auch nach einem Neustart gleich), Baudrate, Parität, Stoppbits und
+   Timeout einstellen, dann *Verbinden*.
+3. **Einzeltest:** Slave-ID, Adresse, Typ und Datentyp wählen, dann *Lesen*. Zum
+   Schreiben einen Wert eintragen und *Schreiben* zweimal klicken (Schutz gegen
+   versehentliches Schreiben). Nach dem Schreiben wird der Wert zurückgelesen.
+4. **Busverkehr:** zeigt jedes gesendete (TX) und empfangene (RX) Telegramm in Hex.
+
+## Massentest (CSV oder Excel)
+
+Lade eine `.csv` oder `.xlsx` hoch. Bei Excel wird das erste Tabellenblatt gelesen.
+Die Kopfzeile darf auch unter einem Titel stehen. Spalten (Groß-/Kleinschreibung
+egal, Reihenfolge egal):
+
+| Spalte | Pflicht | Bedeutung | Beispiele |
+|---|---|---|---|
+| `adresse` | ja | Registeradresse, dezimal oder hex | `100`, `0x64` |
+| `name` | nein | Bezeichnung | `Leistung L1` |
+| `slave_id` | nein | Geräteadresse | `1` |
+| `typ` | nein | Registertyp | `holding`, `input`, `coil`, `discrete` (auch `hr`, `ir`, `fc3`, `fc4`) |
+| `datentyp` | nein | Datentyp | `uint16`, `int16`, `uint32`, `int32`, `float32`, `uint64`, `int64`, `float64`, `string` (auch `u16`, `s32`, `float` ...) |
+| `anzahl` | nein | Anzahl Register bei `string` | `8` |
+| `faktor` | nein | Skalierung, Wert = Rohwert × Faktor | `0.1` |
+| `wortfolge` | nein | Reihenfolge bei 32/64 Bit | `big` (AB CD), `little` (CD AB) |
+| `schreibwert` | nein | Wert zum Schreiben | `21.5`, `1` |
+
+Fehlende Werte kommen aus den Vorgaben in der Oberfläche. Deutsche Spaltennamen
+wie `Bezeichnung`, `Register` oder `Faktor` werden auch erkannt.
+
+Der Test **liest standardmäßig nur**. Schreibwerte werden nur gesendet, wenn
+*Schreibwerte wirklich senden* angehakt ist.
+
+Pro Zeile siehst du:
+
+- **OK**: Gerät hat geantwortet, mit Wert und Rohwert.
+- **Timeout**: keine Antwort. Meist falsche Slave-ID, Baudrate/Parität oder Verkabelung (A/B vertauscht).
+- **Modbus-Fehler**: Gerät hat geantwortet, aber abgelehnt, z.B. *Illegal Data Address (02)* = diese Adresse gibt es nicht.
+
+*Nur Fehler wiederholen* testet nur die fehlgeschlagenen Zeilen noch einmal.
+*Ergebnis als CSV* exportiert alles mit `;` als Trennzeichen und Dezimalkomma,
+so dass es direkt in ein deutsches Excel passt.
+
+## Hinweise
+
+- Ein serieller Port kann nur von einem Programm gleichzeitig genutzt werden.
+  Wenn die Modbus-Integration von Home Assistant denselben Adapter nutzt, muss sie
+  während des Tests deaktiviert sein.
+- Das Add-on startet nicht automatisch mit Home Assistant (`boot: manual`), damit
+  es den Port nicht dauerhaft belegt. Nach dem Testen einfach stoppen.
