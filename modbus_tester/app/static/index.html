@@ -283,13 +283,14 @@ async function loadPorts() {
   list.innerHTML = "";
   d.ports.forEach(p => { const o = document.createElement("option"); o.value = p.device; o.label = p.label; list.appendChild(o); });
   if (d.version) $("version").textContent = "v" + d.version;
-  if (d.settings && d.settings.port) inp.value = d.settings.port;
+  const cfg = (d.settings && d.settings.port) ? d.settings : (d.last && d.last.port ? d.last : null);
+  if (cfg) inp.value = cfg.port;
   else if (!inp.value && d.ports.length) inp.value = d.ports[0].device;
   inp.placeholder = d.ports.length ? "Port wählen" : "kein Port gefunden - Pfad eintippen";
-  if (d.connected && d.settings) {
-    $("baud").value = d.settings.baudrate; $("parity").value = d.settings.parity;
-    $("stopbits").value = d.settings.stopbits; $("bytesize").value = d.settings.bytesize;
-    $("timeout").value = d.settings.timeout; $("retries").value = d.settings.retries;
+  if (cfg) {
+    $("baud").value = cfg.baudrate; $("parity").value = cfg.parity;
+    $("stopbits").value = cfg.stopbits; $("bytesize").value = cfg.bytesize;
+    $("timeout").value = cfg.timeout; $("retries").value = cfg.retries;
   }
   setConnected(d.connected, d.settings);
 }
@@ -332,6 +333,10 @@ async function haModbusRefresh() {
   const bar = $("haBar"), pill = $("haModbusPill"), txt = $("haModbusText");
   try { st = await api("api/ha/modbus"); }
   catch (e) { st = { available: false, state: "unknown", message: "Status nicht abrufbar: " + e.message }; }
+  if (st.tester_disconnected) {
+    setConnected(false);
+    $("sResult").innerHTML = '<span class="pill warn">Getrennt</span> Home Assistant nutzt den Adapter. Zum Testen oben „Pausieren“ und dann neu verbinden.';
+  }
   if (!st.available) {
     bar.classList.remove("active");
     pill.className = "pill err"; pill.textContent = "KEIN ZUGRIFF AUF HA";
@@ -343,18 +348,24 @@ async function haModbusRefresh() {
   const map = {
     active: ["warn", "AN", `HA nutzt den Adapter (${st.entities - st.unavailable} von ${st.entities} Modbus-Entitäten liefern Werte). Zum Testen pausieren.`],
     paused: ["ok", "PAUSIERT", "Der Adapter ist frei für den Tester. Nach dem Testen „Wieder an“, sonst bleibt HA-Modbus bis zum nächsten HA-Neustart aus."],
+    partly: ["err", "TEILWEISE AN", `${st.entities - st.unavailable} von ${st.entities} Modbus-Entitäten liefern noch Werte. Ein Modbus-Hub in HA läuft weiter und belegt evtl. den Adapter. Nochmal „Pausieren“ oder HA-Protokoll prüfen.`],
     unavailable: ["err", "NICHT VERFÜGBAR", "Alle Modbus-Entitäten in HA sind nicht verfügbar (Gerät aus, Kabel oder pausiert). Mit „Wieder an“ lädt HA Modbus neu."],
     none: ["idle", "NICHT EINGERICHTET", "In HA gibt es keine Modbus-Entitäten. Der Adapter ist frei."],
     unknown: ["idle", "UNBEKANNT", st.message || ""],
   };
   const [cls, label, text] = map[st.state] || map.unknown;
   pill.className = "pill " + cls; pill.textContent = label; txt.textContent = text;
-  $("haPauseBtn").classList.toggle("hidden", st.state !== "active");
-  $("haResumeBtn").classList.toggle("hidden", !["paused", "unavailable"].includes(st.state));
+  $("haPauseBtn").classList.toggle("hidden", !["active", "partly"].includes(st.state));
+  $("haResumeBtn").classList.toggle("hidden", !["paused", "unavailable", "partly"].includes(st.state));
 }
 $("haPauseBtn").onclick = async () => {
   $("haPauseBtn").disabled = true;
-  try { await post("api/ha/modbus/pause"); } catch (e) { alertBox(e.message); }
+  try {
+    const d = await post("api/ha/modbus/pause");
+    const failed = Object.entries(d.failed || {});
+    $("sResult").innerHTML = `<span class="pill ${failed.length ? "warn" : "ok"}">Pausiert</span> Modbus-Hubs gestoppt: ${esc(d.stopped.join(", "))}` +
+      (failed.length ? `\nNicht gestoppt: ${failed.map(([h, m]) => esc(h + ": " + m)).join("\n")}` : "");
+  } catch (e) { alertBox(e.message); }
   $("haPauseBtn").disabled = false; haModbusRefresh();
 };
 $("haResumeBtn").onclick = async () => {

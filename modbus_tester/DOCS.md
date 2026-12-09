@@ -106,7 +106,7 @@ zugreifen. Oben in der Leiste **HA-Modbus** siehst du den Zustand:
 
 Ein HA-Neustart schaltet Modbus automatisch wieder an. Willst du verbinden, während
 HA den Adapter nutzt, bietet der Tester direkt *HA-Modbus pausieren und verbinden* an.
-Gilt nur für den Hub `modbus_tester`, den der Tester selbst angelegt hat.
+*Pausieren* stoppt alle Modbus-Hubs, die in deiner HA-Konfiguration (YAML) stehen, auch selbst angelegte. Nutzt HA den Adapter wieder, trennt sich der Tester automatisch.
 
 ## Hinweise
 

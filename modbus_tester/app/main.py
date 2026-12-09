@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import glob
 import io
+import json
 import os
 import threading
 import time
@@ -91,6 +92,30 @@ bus_lock = threading.RLock()
 client: ModbusSerialClient | None = None
 conn_settings: dict[str, Any] = {}
 last_settings: dict[str, Any] = {}  # bleibt nach dem Trennen erhalten (fuer YAML)
+conn_forced = False  # Nutzer hat trotz aktiver HA-Modbus-Integration verbunden
+DATA_DIR = "/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else os.path.dirname(os.path.abspath(__file__))
+SETTINGS_FILE = os.path.join(DATA_DIR, "last_connection.json")
+
+
+def _load_last_settings() -> None:
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("port"):
+            last_settings.update(data)
+    except (OSError, ValueError):
+        pass
+
+
+def _save_last_settings() -> None:
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(last_settings, f)
+    except OSError:
+        pass
+
+
+_load_last_settings()
 traffic: deque[dict[str, Any]] = deque(maxlen=500)
 traffic_seq = 0
 
@@ -164,6 +189,9 @@ def connect(req: ConnectRequest) -> None:
         conn_settings = req.model_dump(exclude={"force"})
         last_settings.clear()
         last_settings.update(conn_settings)
+        _save_last_settings()
+        global conn_forced
+        conn_forced = req.force
         _log_note(f"Verbunden mit {req.port} ({req.baudrate} {req.bytesize}{req.parity}{req.stopbits})")
 
 
@@ -521,7 +549,7 @@ def index() -> FileResponse:
 @app.get("/api/ports")
 def api_ports() -> dict[str, Any]:
     return {"ports": list_ports(), "connected": client is not None and client.connected,
-            "settings": conn_settings, "version": VERSION}
+            "settings": conn_settings, "last": last_settings, "version": VERSION}
 
 
 @app.post("/api/connect")
@@ -732,18 +760,27 @@ def api_ha_write(req: HaYamlRequest) -> dict[str, Any]:
 
 @app.get("/api/ha/modbus")
 def api_ha_modbus() -> dict[str, Any]:
-    return ha_api.status()
+    st = ha_api.status()
+    # HA nutzt den Adapter wieder (z.B. nach HA-Neustart): Tester gibt den Port frei,
+    # sonst senden zwei Programme gleichzeitig auf dem Bus
+    if st["state"] == "active" and client is not None and not conn_forced and not batch.running:
+        disconnect()
+        _log_note("Getrennt, weil Home Assistant den Adapter nutzt")
+        st["tester_disconnected"] = True
+    return st
 
 
 @app.post("/api/ha/modbus/pause")
 def api_ha_modbus_pause() -> dict[str, Any]:
     try:
-        ha_api.pause()
+        res = ha_api.pause()
     except RuntimeError as exc:
         raise HTTPException(400, str(exc)) from exc
-    time.sleep(1.0)  # HA schliesst den Port asynchron
-    _log_note(f"HA-Modbus (Hub {ha_api.HUB}) pausiert")
-    return ha_api.status()
+    time.sleep(1.5)  # HA schliesst den Port asynchron
+    _log_note("HA-Modbus pausiert: " + ", ".join(res["stopped"]))
+    for hub, msg in res["failed"].items():
+        _log_note(f"HA-Modbus-Hub {hub} nicht gestoppt: {msg}")
+    return {**ha_api.status(), **res}
 
 
 @app.post("/api/ha/modbus/resume")
@@ -755,7 +792,7 @@ def api_ha_modbus_resume() -> dict[str, Any]:
         ha_api.resume()
     except RuntimeError as exc:
         raise HTTPException(400, str(exc)) from exc
-    _log_note(f"HA-Modbus (Hub {ha_api.HUB}) wieder gestartet")
+    _log_note("HA-Modbus wieder gestartet (modbus.reload)")
     time.sleep(1.0)
     return ha_api.status()
 
