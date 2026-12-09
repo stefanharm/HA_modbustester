@@ -1,5 +1,5 @@
 name: Modbus RTU Tester
-version: "0.4.1"
+version: "0.4.2"
 slug: modbus_tester
 description: Grafische Testoberfläche für USB-Modbus-RTU-Adapter mit CSV/Excel-Massentest
 url: https://github.com/stefanharm/HA_modbustester
