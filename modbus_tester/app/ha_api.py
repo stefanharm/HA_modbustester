@@ -134,9 +134,28 @@ def find_hubs(config_dir: str | None = None) -> list[str]:
     return sorted(hubs) or [HUB]
 
 
-# Was das Tool selbst zuletzt getan hat. HA-Neustart setzt das zurueck, deshalb
-# wird zusaetzlich der echte Zustand der Entitaeten abgefragt.
-_paused_by_tool = False
+_DATA_DIR = "/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else os.path.dirname(os.path.abspath(__file__))
+_PAUSE_FILE = os.path.join(_DATA_DIR, "ha_modbus_paused")
+
+# Pause bleibt bestehen (auch ueber HA- und Add-on-Neustarts), bis "Wieder an" geklickt wird
+_paused_by_tool = os.path.exists(_PAUSE_FILE)
+
+
+def _set_paused(value: bool) -> None:
+    global _paused_by_tool
+    _paused_by_tool = value
+    try:
+        if value:
+            with open(_PAUSE_FILE, "w", encoding="utf-8") as f:
+                f.write("1")
+        elif os.path.exists(_PAUSE_FILE):
+            os.remove(_PAUSE_FILE)
+    except OSError:
+        pass
+
+
+def is_paused() -> bool:
+    return _paused_by_tool
 
 
 def status() -> dict[str, Any]:
@@ -167,7 +186,6 @@ def status() -> dict[str, Any]:
 
 def pause() -> dict[str, Any]:
     """Alle Modbus-Hubs in HA stoppen. Gibt gestoppte und fehlgeschlagene Hubs zurueck."""
-    global _paused_by_tool
     stopped, failed = [], {}
     for hub in find_hubs():
         try:
@@ -177,11 +195,10 @@ def pause() -> dict[str, Any]:
             failed[hub] = str(exc)
     if not stopped:
         raise RuntimeError("Kein Modbus-Hub konnte gestoppt werden: " + "; ".join(f"{h}: {m}" for h, m in failed.items()))
-    _paused_by_tool = True
+    _set_paused(True)
     return {"stopped": stopped, "failed": failed}
 
 
 def resume() -> None:
-    global _paused_by_tool
     _call("POST", "/services/modbus/reload", {}, timeout=60)
-    _paused_by_tool = False
+    _set_paused(False)

@@ -89,11 +89,11 @@
   <span id="connPill" class="pill idle">getrennt</span>
 </header>
 <div id="haBar" class="habar">
-  <span><b>HA-Modbus</b></span>
+  <span><b>Wartungsmodus</b></span>
   <span id="haModbusPill" class="pill idle">wird geprüft …</span>
   <span id="haModbusText" class="hint" style="margin:0"></span>
-  <button id="haPauseBtn" class="hidden">Pausieren</button>
-  <button id="haResumeBtn" class="primary hidden">Wieder an</button>
+  <button id="haPauseBtn" class="hidden">Wartungsmodus starten</button>
+  <button id="haResumeBtn" class="primary hidden">Wartungsmodus beenden</button>
 </div>
 
 <main>
@@ -227,7 +227,7 @@
     <div id="haState" class="warnbox hidden" style="max-height:none"></div>
     <div class="warnbox" style="background:var(--err-bg);color:var(--err)">
       <b>Wichtig: Port-Belegung.</b> Sobald Home Assistant nach dem Neustart die Modbus-Integration lädt, belegt sie den Adapter dauerhaft.
-      Der Tester kann dann nicht mehr gleichzeitig darauf zugreifen. Zum Testen oben bei <b>HA-Modbus</b> auf <b>Pausieren</b> klicken, danach auf <b>Wieder an</b>.
+      Der Tester kann dann nicht mehr gleichzeitig darauf zugreifen. Zum Testen oben den <b>Wartungsmodus starten</b>, danach wieder <b>beenden</b>.
     </div>
     <div class="row" style="margin-top:12px">
       <label>Abfrageintervall (s) <input id="haScan" type="number" min="1" value="30" style="width:80px"></label>
@@ -309,11 +309,11 @@ $("connectBtn").onclick = async () => {
     const d = await r.json().catch(() => ({}));
     if (r.status === 409 && d.detail && d.detail.code === "ha_active") {
       const box = $("sResult");
-      box.innerHTML = `<span class="pill warn">Port von HA belegt</span> ${esc(d.detail.message)}\n\n<button id="pauseConnectBtn" class="primary">HA-Modbus pausieren und verbinden</button>  <button id="forceConnectBtn">trotzdem verbinden</button>`;
+      box.innerHTML = `<span class="pill warn">Port von HA belegt</span> ${esc(d.detail.message)}\n\n<button id="pauseConnectBtn" class="primary">Wartungsmodus starten und verbinden</button>  <button id="forceConnectBtn">trotzdem verbinden</button>`;
       box.scrollIntoView({ block: "nearest" });
       $("pauseConnectBtn").onclick = async () => {
         try { await post("api/ha/modbus/pause"); await haModbusRefresh();
-              const d2 = await post("api/connect", connBody(false)); setConnected(true, d2.settings); box.textContent = "HA-Modbus pausiert, Tester verbunden."; }
+              const d2 = await post("api/connect", connBody(false)); setConnected(true, d2.settings); box.textContent = "Wartungsmodus an, Tester verbunden."; }
         catch (e) { alertBox(e.message); }
       };
       $("forceConnectBtn").onclick = async () => {
@@ -327,7 +327,7 @@ $("connectBtn").onclick = async () => {
   } catch (e) { alertBox(e.message); }
 };
 
-// --- HA-Modbus pausieren -------------------------------------------------
+// --- Wartungsmodus (HA-Modbus pausieren) -------------------------------------------------
 async function haModbusRefresh() {
   let st;
   const bar = $("haBar"), pill = $("haModbusPill"), txt = $("haModbusText");
@@ -335,7 +335,7 @@ async function haModbusRefresh() {
   catch (e) { st = { available: false, state: "unknown", message: "Status nicht abrufbar: " + e.message }; }
   if (st.tester_disconnected) {
     setConnected(false);
-    $("sResult").innerHTML = '<span class="pill warn">Getrennt</span> Home Assistant nutzt den Adapter. Zum Testen oben „Pausieren“ und dann neu verbinden.';
+    $("sResult").innerHTML = '<span class="pill warn">Getrennt</span> Home Assistant nutzt den Adapter. Zum Testen oben den Wartungsmodus starten und neu verbinden.';
   }
   if (!st.available) {
     bar.classList.remove("active");
@@ -346,10 +346,10 @@ async function haModbusRefresh() {
   }
   bar.classList.toggle("active", st.state === "active");
   const map = {
-    active: ["warn", "AN", `HA nutzt den Adapter (${st.entities - st.unavailable} von ${st.entities} Modbus-Entitäten liefern Werte). Zum Testen pausieren.`],
-    paused: ["ok", "PAUSIERT", "Der Adapter ist frei für den Tester. Nach dem Testen „Wieder an“, sonst bleibt HA-Modbus bis zum nächsten HA-Neustart aus."],
-    partly: ["err", "TEILWEISE AN", `${st.entities - st.unavailable} von ${st.entities} Modbus-Entitäten liefern noch Werte. Ein Modbus-Hub in HA läuft weiter und belegt evtl. den Adapter. Nochmal „Pausieren“ oder HA-Protokoll prüfen.`],
-    unavailable: ["err", "NICHT VERFÜGBAR", "Alle Modbus-Entitäten in HA sind nicht verfügbar (Gerät aus, Kabel oder pausiert). Mit „Wieder an“ lädt HA Modbus neu."],
+    active: ["warn", "AUS", `HA nutzt den Adapter (${st.entities - st.unavailable} von ${st.entities} Modbus-Entitäten liefern Werte). Zum Testen Wartungsmodus starten.`],
+    paused: ["ok", "AN", "HA-Modbus ist gestoppt, der Adapter gehört dem Tester. Das bleibt so, auch nach einem HA-Neustart, bis du den Wartungsmodus beendest."],
+    partly: ["err", "UNVOLLSTÄNDIG", `${st.entities - st.unavailable} von ${st.entities} Modbus-Entitäten liefern noch Werte. Ein Modbus-Hub in HA läuft weiter und belegt evtl. den Adapter. Der Tester versucht ihn alle 10 Sekunden erneut zu stoppen.`],
+    unavailable: ["err", "UNKLAR", "Alle Modbus-Entitäten in HA sind nicht verfügbar (Gerät aus, Kabel oder anderswo gestoppt). „Wartungsmodus beenden“ lädt HA-Modbus neu."],
     none: ["idle", "NICHT EINGERICHTET", "In HA gibt es keine Modbus-Entitäten. Der Adapter ist frei."],
     unknown: ["idle", "UNBEKANNT", st.message || ""],
   };
@@ -363,7 +363,7 @@ $("haPauseBtn").onclick = async () => {
   try {
     const d = await post("api/ha/modbus/pause");
     const failed = Object.entries(d.failed || {});
-    $("sResult").innerHTML = `<span class="pill ${failed.length ? "warn" : "ok"}">Pausiert</span> Modbus-Hubs gestoppt: ${esc(d.stopped.join(", "))}` +
+    $("sResult").innerHTML = `<span class="pill ${failed.length ? "warn" : "ok"}">Wartungsmodus an</span> Modbus-Hubs in HA gestoppt: ${esc(d.stopped.join(", "))}` +
       (failed.length ? `\nNicht gestoppt: ${failed.map(([h, m]) => esc(h + ": " + m)).join("\n")}` : "");
   } catch (e) { alertBox(e.message); }
   $("haPauseBtn").disabled = false; haModbusRefresh();
@@ -371,13 +371,13 @@ $("haPauseBtn").onclick = async () => {
 $("haResumeBtn").onclick = async () => {
   const b = $("haResumeBtn");
   if (connected && b.dataset.armed !== "1") {
-    b.dataset.armed = "1"; b.textContent = "Tester trennen und HA wieder an?";
-    setTimeout(() => { b.dataset.armed = ""; b.textContent = "Wieder an"; }, 4000);
+    b.dataset.armed = "1"; b.textContent = "Tester trennen und beenden?";
+    setTimeout(() => { b.dataset.armed = ""; b.textContent = "Wartungsmodus beenden"; }, 4000);
     return;
   }
   b.dataset.armed = ""; b.textContent = "Wird geladen …"; b.disabled = true;
   try { await post("api/ha/modbus/resume"); setConnected(false); } catch (e) { alertBox(e.message); }
-  b.textContent = "Wieder an"; b.disabled = false; haModbusRefresh();
+  b.textContent = "Wartungsmodus beenden"; b.disabled = false; haModbusRefresh();
 };
 haModbusRefresh();
 setInterval(haModbusRefresh, 15000);
@@ -734,8 +734,8 @@ ${c.added} neu, ${c.updated} aktualisiert, ${c.kept} unverändert behalten, insg
 
 <b>So geht es weiter:</b>
 ${d.status.packages === null
-  ? "1. Packages in configuration.yaml aktivieren (siehe Hinweis oben).\n2. Konfiguration prüfen (Einstellungen › System › Neu starten › „Konfiguration prüfen“).\n3. Home Assistant neu starten. Danach nutzt HA den Adapter, zum Testen oben „Pausieren“."
-  : "Oben bei HA-Modbus auf „Wieder an“ klicken. HA lädt die Modbus-Konfiguration dann neu, ohne Neustart.\nKlappt das nicht (z.B. beim allerersten Mal), Home Assistant einmal neu starten."}`;
+  ? "1. Packages in configuration.yaml aktivieren (siehe Hinweis oben).\n2. Konfiguration prüfen (Einstellungen › System › Neu starten › „Konfiguration prüfen“).\n3. Home Assistant neu starten. Danach nutzt HA den Adapter, zum Testen oben den Wartungsmodus starten."
+  : "Oben „Wartungsmodus beenden“ klicken. HA lädt die Modbus-Konfiguration dann neu, ohne Neustart.\nKlappt das nicht (z.B. beim allerersten Mal), Home Assistant einmal neu starten."}`;
     haModbusRefresh();
     haRefresh();
     const y = await post("api/ha/preview", haBody());

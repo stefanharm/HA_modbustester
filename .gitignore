@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 .venv/
 last_connection.json
+ha_modbus_paused

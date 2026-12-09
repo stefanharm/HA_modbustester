@@ -92,21 +92,24 @@ Die Datei wird **erweitert**: Register, die schon drin sind, bleiben erhalten,
 gleiche Register (gleiche Slave-ID, Typ und Adresse) werden aktualisiert. So kannst
 du mehrere Geräte nacheinander übernehmen, z.B. erst die LG350-Liste, dann die UVR610.
 
-## HA-Modbus pausieren
+## Wartungsmodus
 
 Nutzt Home Assistant den Adapter, kann der Tester nicht gleichzeitig darauf
-zugreifen. Oben in der Leiste **HA-Modbus** siehst du den Zustand:
+zugreifen. Oben in der Leiste **Wartungsmodus** siehst du den Zustand:
 
-- **AN**: HA nutzt den Adapter. *Pausieren* stoppt die Modbus-Verbindung in HA
-  sofort (Aktion `modbus.stop` für den Hub `modbus_tester`), ohne Neustart. Die
-  Modbus-Sensoren sind dann so lange *nicht verfügbar*.
-- **PAUSIERT**: Der Adapter ist frei für den Tester. *Wieder an* trennt den Tester
-  und lädt Modbus in HA neu (`modbus.reload`). Dabei werden auch neu geschriebene
-  Register übernommen.
+- **AUS**: HA nutzt den Adapter. *Wartungsmodus starten* stoppt alle Modbus-Hubs
+  aus deiner HA-Konfiguration (Aktion `modbus.stop`), ohne HA-Neustart. Die
+  Modbus-Sensoren sind dann *nicht verfügbar*.
+- **AN**: Der Adapter gehört dem Tester. Das bleibt so, bis du *Wartungsmodus
+  beenden* klickst, auch nach einem Neustart von HA oder des Add-ons: Startet HA
+  Modbus wieder, stoppt der Tester es innerhalb von 10 Sekunden erneut.
+- *Wartungsmodus beenden* trennt den Tester und lädt Modbus in HA neu
+  (`modbus.reload`). Neu geschriebene Register werden dabei übernommen.
 
-Ein HA-Neustart schaltet Modbus automatisch wieder an. Willst du verbinden, während
-HA den Adapter nutzt, bietet der Tester direkt *HA-Modbus pausieren und verbinden* an.
-*Pausieren* stoppt alle Modbus-Hubs, die in deiner HA-Konfiguration (YAML) stehen, auch selbst angelegte. Nutzt HA den Adapter wieder, trennt sich der Tester automatisch.
+Damit der Wartungsmodus nach einem HA-Neustart greift, muss das Add-on laufen.
+Willst du verbinden, während HA den Adapter nutzt, bietet der Tester direkt
+*Wartungsmodus starten und verbinden* an. Nutzt HA den Adapter wieder, ohne dass
+der Wartungsmodus an ist, trennt sich der Tester automatisch.
 
 ## Hinweise
 

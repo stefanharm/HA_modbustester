@@ -758,9 +758,40 @@ def api_ha_write(req: HaYamlRequest) -> dict[str, Any]:
 # Home Assistant: Modbus-Integration pausieren / wieder starten
 # ---------------------------------------------------------------------------
 
+def _ha_guard() -> dict[str, Any]:
+    """Pause halten: laeuft HA-Modbus wieder (z.B. nach HA-Neustart), sofort erneut stoppen."""
+    st = ha_api.status()
+    if ha_api.is_paused() and st["state"] in ("active", "partly"):
+        try:
+            res = ha_api.pause()
+            _log_note("HA-Modbus lief wieder (HA-Neustart?), erneut pausiert: " + ", ".join(res["stopped"]))
+            time.sleep(1.5)
+            st = ha_api.status()
+            st["repaused"] = True
+        except RuntimeError as exc:
+            _log_note(f"Erneutes Pausieren fehlgeschlagen: {exc}")
+    return st
+
+
+def _guard_loop() -> None:
+    while True:
+        time.sleep(10)
+        if ha_api.available() and ha_api.is_paused():
+            try:
+                with _guard_lock:
+                    _ha_guard()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+_guard_lock = threading.Lock()
+threading.Thread(target=_guard_loop, daemon=True).start()
+
+
 @app.get("/api/ha/modbus")
 def api_ha_modbus() -> dict[str, Any]:
-    st = ha_api.status()
+    with _guard_lock:
+        st = _ha_guard()
     # HA nutzt den Adapter wieder (z.B. nach HA-Neustart): Tester gibt den Port frei,
     # sonst senden zwei Programme gleichzeitig auf dem Bus
     if st["state"] == "active" and client is not None and not conn_forced and not batch.running:
