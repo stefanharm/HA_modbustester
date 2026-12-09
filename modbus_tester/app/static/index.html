@@ -81,16 +81,16 @@
 </head>
 <body>
 <header>
-  <h1>Modbus RTU Tester</h1>
+  <h1>Modbus RTU Tester <span id="version" class="hint" style="font-weight:400"></span></h1>
   <span>Adressbasis</span>
   <div class="seg" id="baseSeg" title="Ab 0: Adresse wird so gesendet, wie sie eingetragen ist. Ab 1: vor dem Senden wird 1 abgezogen.">
     <button data-base="0" class="on">ab 0</button><button data-base="1">ab 1</button>
   </div>
   <span id="connPill" class="pill idle">getrennt</span>
 </header>
-<div id="haBar" class="habar hidden">
+<div id="haBar" class="habar">
   <span><b>HA-Modbus</b></span>
-  <span id="haModbusPill" class="pill idle">…</span>
+  <span id="haModbusPill" class="pill idle">wird geprüft …</span>
   <span id="haModbusText" class="hint" style="margin:0"></span>
   <button id="haPauseBtn" class="hidden">Pausieren</button>
   <button id="haResumeBtn" class="primary hidden">Wieder an</button>
@@ -282,6 +282,7 @@ async function loadPorts() {
   const list = $("portList"), inp = $("port");
   list.innerHTML = "";
   d.ports.forEach(p => { const o = document.createElement("option"); o.value = p.device; o.label = p.label; list.appendChild(o); });
+  if (d.version) $("version").textContent = "v" + d.version;
   if (d.settings && d.settings.port) inp.value = d.settings.port;
   else if (!inp.value && d.ports.length) inp.value = d.ports[0].device;
   inp.placeholder = d.ports.length ? "Port wählen" : "kein Port gefunden - Pfad eintippen";
@@ -328,10 +329,16 @@ $("connectBtn").onclick = async () => {
 // --- HA-Modbus pausieren -------------------------------------------------
 async function haModbusRefresh() {
   let st;
-  try { st = await api("api/ha/modbus"); } catch (e) { return; }
   const bar = $("haBar"), pill = $("haModbusPill"), txt = $("haModbusText");
-  if (!st.available) { bar.classList.add("hidden"); return; }
-  bar.classList.remove("hidden");
+  try { st = await api("api/ha/modbus"); }
+  catch (e) { st = { available: false, state: "unknown", message: "Status nicht abrufbar: " + e.message }; }
+  if (!st.available) {
+    bar.classList.remove("active");
+    pill.className = "pill err"; pill.textContent = "KEIN ZUGRIFF AUF HA";
+    txt.textContent = (st.message || "") + ". Das Add-on braucht die Berechtigung für die Home-Assistant-API: Add-on nach dem Update einmal neu starten.";
+    $("haPauseBtn").classList.add("hidden"); $("haResumeBtn").classList.add("hidden");
+    return;
+  }
   bar.classList.toggle("active", st.state === "active");
   const map = {
     active: ["warn", "AN", `HA nutzt den Adapter (${st.entities - st.unavailable} von ${st.entities} Modbus-Entitäten liefern Werte). Zum Testen pausieren.`],
