@@ -26,7 +26,20 @@ _STATUS_TEMPLATE = (
 
 
 def _token() -> str | None:
-    return os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HA_TOKEN")
+    tok = os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HA_TOKEN")
+    if tok:
+        return tok
+    # Unter s6-overlay (HA-Basisimage) landen die Container-Variablen oft nur hier
+    for path in ("/run/s6/container_environment/SUPERVISOR_TOKEN",
+                 "/var/run/s6/container_environment/SUPERVISOR_TOKEN"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                tok = f.read().strip()
+            if tok:
+                return tok
+        except OSError:
+            continue
+    return None
 
 
 def available() -> bool:
@@ -63,7 +76,7 @@ def status() -> dict[str, Any]:
     res: dict[str, Any] = {"available": available(), "hub": HUB, "state": "unknown",
                            "entities": 0, "unavailable": 0, "paused_by_tool": _paused_by_tool}
     if not res["available"]:
-        res["message"] = "Kein Zugriff auf Home Assistant"
+        res["message"] = "Kein Zugriff auf Home Assistant (kein SUPERVISOR_TOKEN im Add-on)"
         return res
     try:
         out = _call("POST", "/template", {"template": _STATUS_TEMPLATE}, timeout=8).strip()

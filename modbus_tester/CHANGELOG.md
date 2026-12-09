@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Leiste *HA-Modbus* ist jetzt immer sichtbar. Hat das Add-on keinen Zugriff auf Home Assistant, steht dort warum, statt dass die Leiste fehlt.
+- Versionsnummer oben neben dem Titel.
+
 ## 0.4.0
 
 - Neu: Leiste **HA-Modbus** oben. *Pausieren* stoppt die Modbus-Verbindung von Home Assistant (Aktion `modbus.stop`), der Adapter ist sofort frei für den Tester, ohne HA-Neustart. *Wieder an* trennt den Tester und lädt Modbus in HA neu (`modbus.reload`).

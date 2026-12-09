@@ -27,6 +27,21 @@ from pymodbus.exceptions import ModbusIOException
 import ha_api
 import ha_yaml
 
+def _addon_version() -> str:
+    for path in (os.path.join(os.path.dirname(__file__), "addon_config.yaml"),
+                 os.path.join(os.path.dirname(__file__), "..", "config.yaml")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("version:"):
+                        return line.split(":", 1)[1].strip().strip('"\'')
+        except OSError:
+            continue
+    return "?"
+
+
+VERSION = _addon_version()
+
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
 app = FastAPI(title="Modbus RTU Tester")
@@ -505,7 +520,8 @@ def index() -> FileResponse:
 
 @app.get("/api/ports")
 def api_ports() -> dict[str, Any]:
-    return {"ports": list_ports(), "connected": client is not None and client.connected, "settings": conn_settings}
+    return {"ports": list_ports(), "connected": client is not None and client.connected,
+            "settings": conn_settings, "version": VERSION}
 
 
 @app.post("/api/connect")
@@ -762,4 +778,5 @@ def api_example() -> Response:
 if __name__ == "__main__":
     import uvicorn
 
+    print(f"Modbus RTU Tester {VERSION}, HA-API-Zugriff: {'ja' if ha_api.available() else 'NEIN (kein SUPERVISOR_TOKEN)'}", flush=True)
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8099")), log_level="warning")
