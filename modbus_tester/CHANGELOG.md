@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Neu: Leiste **HA-Modbus** oben. *Pausieren* stoppt die Modbus-Verbindung von Home Assistant (Aktion `modbus.stop`), der Adapter ist sofort frei für den Tester, ohne HA-Neustart. *Wieder an* trennt den Tester und lädt Modbus in HA neu (`modbus.reload`).
+- Verbinden, während HA den Adapter nutzt, bietet direkt *HA-Modbus pausieren und verbinden* an.
+- *In HA schreiben* erweitert die Datei jetzt: vorhandene Register bleiben, gleiche Register (Slave, Typ, Adresse) werden aktualisiert. So können mehrere Geräte nacheinander übernommen werden.
+- Fix: Knopf *Ports neu suchen* funktionierte nicht.
+
 ## 0.3.0
 
 - Neu: **In Home Assistant übernehmen**. Funktionierende Register werden als Modbus-Konfiguration nach `/config/packages/modbus_tester.yaml` geschrieben (mit Vorschau und Sicherung der alten Datei). Das Add-on braucht dafür Schreibzugriff auf die HA-Konfiguration.

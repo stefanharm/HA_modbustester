@@ -73,6 +73,10 @@
              font-size: 13px; max-height: 120px; overflow: auto; }
   .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
   .hidden { display: none !important; }
+  .habar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 16px;
+           background: var(--card); border-bottom: 1px solid var(--border); }
+  .habar.active { background: var(--warn-bg); }
+  .habar button { padding: 4px 12px; }
 </style>
 </head>
 <body>
@@ -84,6 +88,13 @@
   </div>
   <span id="connPill" class="pill idle">getrennt</span>
 </header>
+<div id="haBar" class="habar hidden">
+  <span><b>HA-Modbus</b></span>
+  <span id="haModbusPill" class="pill idle">…</span>
+  <span id="haModbusText" class="hint" style="margin:0"></span>
+  <button id="haPauseBtn" class="hidden">Pausieren</button>
+  <button id="haResumeBtn" class="primary hidden">Wieder an</button>
+</div>
 
 <main>
   <section class="card">
@@ -210,13 +221,13 @@
   <section class="card hidden" id="haCard">
     <h2>In Home Assistant übernehmen</h2>
     <p class="hint" style="margin-top:0">Die in der Spalte <b>HA</b> angehakten Register werden als Modbus-Konfiguration in
-      <code id="haPath">/config/packages/modbus_tester.yaml</code> geschrieben. Nach dem Test sind alle mit <b>OK</b> automatisch angehakt.
+      <code id="haPath">/config/packages/modbus_tester.yaml</code> ergänzt. Vorhandene Register in der Datei bleiben erhalten, gleiche Register (Slave, Typ, Adresse) werden aktualisiert. Nach dem Test sind alle mit <b>OK</b> automatisch angehakt.
       Eingangs- und Holding-Register werden Sensoren, Coils und Discrete Inputs werden Binärsensoren.
       Verbindungsdaten (Port, Baudrate, Parität ...) kommen aus der aktuellen Verbindung.</p>
     <div id="haState" class="warnbox hidden" style="max-height:none"></div>
     <div class="warnbox" style="background:var(--err-bg);color:var(--err)">
       <b>Wichtig: Port-Belegung.</b> Sobald Home Assistant nach dem Neustart die Modbus-Integration lädt, belegt sie den Adapter dauerhaft.
-      Der Tester kann dann nicht mehr gleichzeitig darauf zugreifen. Zum erneuten Testen die Datei umbenennen (z.B. auf <code>.yaml.off</code>) und HA neu starten.
+      Der Tester kann dann nicht mehr gleichzeitig darauf zugreifen. Zum Testen oben bei <b>HA-Modbus</b> auf <b>Pausieren</b> klicken, danach auf <b>Wieder an</b>.
     </div>
     <div class="row" style="margin-top:12px">
       <label>Abfrageintervall (s) <input id="haScan" type="number" min="1" value="30" style="width:80px"></label>
@@ -281,113 +292,77 @@ async function loadPorts() {
   }
   setConnected(d.connected, d.settings);
 }
-$("refreshPorts").onclick = () => 
-// --- Home Assistant -----------------------------------------------------
-function haAuto(line) {
-  // funktionierende Register automatisch anhaken, solange der Nutzer die Zeile nicht selbst geaendert hat
-  if (haTouched.has(line)) return;
-  const r = results[line];
-  if (r && r.status === "ok") haSel.add(line); else haSel.delete(line);
-  const cb = document.querySelector(`.ha-sel[data-line="${line}"]`);
-  if (cb) cb.checked = haSel.has(line);
-  haUpdateCount();
-}
-function haUpdateCount() {
-  $("haCount").textContent = `${haSel.size} ausgewählt`;
-  $("haWriteBtn").disabled = !haSel.size; $("haPreviewBtn").disabled = !haSel.size;
-}
-$("tbody").addEventListener("change", (e) => {
-  if (!e.target.matches(".ha-sel")) return;
-  const line = Number(e.target.dataset.line);
-  haTouched.add(line);
-  if (e.target.checked) haSel.add(line); else haSel.delete(line);
-  haUpdateCount();
-});
-$("haAll").onchange = (e) => {
-  points.forEach(p => {
-    const ok = results[p.line] && results[p.line].status === "ok";
-    haTouched.add(p.line);
-    if (e.target.checked && ok) haSel.add(p.line); else haSel.delete(p.line);
-  });
-  document.querySelectorAll(".ha-sel").forEach(cb => cb.checked = haSel.has(Number(cb.dataset.line)));
-  haUpdateCount();
-};
+$("refreshPorts").onclick = () => loadPorts().catch(e => alertBox(e.message));
 
-async function haRefresh() {
-  const box = $("haState");
-  try {
-    const st = await api("api/ha/status");
-    $("haPath").textContent = st.package_file.replace(/^\/homeassistant/, "/config");
-    const msgs = [];
-    if (!st.available) msgs.push(esc(st.message));
-    else {
-      if (!st.writable) msgs.push("Keine Schreibrechte auf die Home-Assistant-Konfiguration.");
-      if (st.packages === null) msgs.push(`<b>Einmalig nötig:</b> In <code>configuration.yaml</code> Packages aktivieren, sonst lädt HA die Datei nicht:<pre style="margin:6px 0">homeassistant:\n  packages: !include_dir_named packages</pre>Steht dort schon ein <code>homeassistant:</code>-Abschnitt, nur die Zeile <code>packages: ...</code> darunter ergänzen.`);
-      else if (String(st.packages).startsWith("other:")) msgs.push(`Packages sind auf den Ordner <code>${esc(st.packages.slice(6))}</code> eingestellt. Die Datei wird aber in <code>packages/</code> geschrieben, bitte den Ordner anpassen oder die Datei verschieben.`);
-      if (st.has_own_modbus) msgs.push("In <code>configuration.yaml</code> gibt es schon einen <code>modbus:</code>-Abschnitt. Nutzt er denselben Adapter, gibt es zwei Zugriffe auf einen Port. Dann bitte den alten Eintrag für diesen Port entfernen.");
-      if (st.foreign_file) msgs.push(`<code>packages/modbus_tester.yaml</code> gibt es schon und stammt nicht vom Tester. Sie wird nicht überschrieben.`);
-    }
-    box.innerHTML = msgs.join("<br><br>");
-    box.classList.toggle("hidden", !msgs.length);
-    $("haWriteBtn").dataset.blocked = (!st.available || !st.writable || st.foreign_file) ? "1" : "";
-  } catch (e) { box.textContent = e.message; box.classList.remove("hidden"); }
+function connBody(force) {
+  return { port: $("port").value.trim(), baudrate: Number($("baud").value), parity: $("parity").value,
+           stopbits: Number($("stopbits").value), bytesize: Number($("bytesize").value),
+           timeout: Number($("timeout").value), retries: Number($("retries").value), force: !!force };
 }
-
-function haBody() {
-  return { lines: [...haSel].sort((a, b) => a - b), address_base: addressBase, scan_interval: Number($("haScan").value) || 30 };
-}
-function haShowNotes(notes) {
-  $("haNotes").classList.toggle("hidden", !notes.length);
-  $("haNotes").innerHTML = notes.map(esc).join("<br>");
-}
-$("haPreviewBtn").onclick = async () => {
-  try {
-    const d = await post("api/ha/preview", haBody());
-    $("haYaml").textContent = d.yaml; $("haYaml").classList.remove("hidden");
-    haShowNotes(d.notes);
-  } catch (e) { $("haResult").innerHTML = `<span class="pill err">Fehler</span> ${esc(e.message)}`; $("haResult").classList.remove("hidden"); }
-};
-$("haWriteBtn").onclick = async () => {
-  const b = $("haWriteBtn"), out = $("haResult");
-  out.classList.remove("hidden");
-  if (b.dataset.blocked === "1") { await haRefresh(); out.innerHTML = '<span class="pill err">Nicht möglich</span> Siehe Hinweis oben.'; return; }
-  if (b.dataset.armed !== "1") {
-    b.dataset.armed = "1"; b.textContent = `Wirklich ${haSel.size} Register schreiben?`;
-    setTimeout(() => { b.dataset.armed = ""; b.textContent = "In HA schreiben"; }, 4000);
-    return;
-  }
-  b.dataset.armed = ""; b.textContent = "In HA schreiben";
-  try {
-    const d = await post("api/ha/write", haBody());
-    const path = d.path.replace(/^\/homeassistant/, "/config");
-    haShowNotes(d.notes);
-    out.innerHTML = `<span class="pill ok">Gespeichert</span> ${esc(path)}${d.backup ? `\nAlte Version gesichert: ${esc(d.backup.replace(/^\/homeassistant/, "/config"))}` : ""}
-
-<b>So geht es weiter:</b>
-1. ${d.status.packages === null ? "Packages in configuration.yaml aktivieren (siehe Hinweis oben)." : "Packages sind aktiv, nichts weiter nötig."}
-2. Einstellungen › System › Neu starten › „Konfiguration prüfen“ (oder Entwicklerwerkzeuge › YAML › Konfiguration prüfen).
-3. Diesen Tester mit „Trennen“ vom Adapter lösen und das Add-on stoppen.
-4. Home Assistant neu starten. Die Sensoren heißen dann so wie in deiner Liste.`;
-    haRefresh();
-    const y = await post("api/ha/preview", haBody());
-    $("haYaml").textContent = y.yaml; $("haYaml").classList.remove("hidden");
-  } catch (e) { out.innerHTML = `<span class="pill err">Fehler</span> ${esc(e.message)}`; }
-};
-
-loadPorts().catch(e => alertBox(e.message));
-
 $("connectBtn").onclick = async () => {
   try {
     if (connected) { await post("api/disconnect"); setConnected(false); return; }
     if (!$("port").value.trim()) throw new Error("Kein Port ausgewählt");
-    const d = await post("api/connect", {
-      port: $("port").value.trim(), baudrate: Number($("baud").value), parity: $("parity").value,
-      stopbits: Number($("stopbits").value), bytesize: Number($("bytesize").value),
-      timeout: Number($("timeout").value), retries: Number($("retries").value),
-    });
+    const r = await fetch("api/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(connBody(false)) });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 409 && d.detail && d.detail.code === "ha_active") {
+      const box = $("sResult");
+      box.innerHTML = `<span class="pill warn">Port von HA belegt</span> ${esc(d.detail.message)}\n\n<button id="pauseConnectBtn" class="primary">HA-Modbus pausieren und verbinden</button>  <button id="forceConnectBtn">trotzdem verbinden</button>`;
+      box.scrollIntoView({ block: "nearest" });
+      $("pauseConnectBtn").onclick = async () => {
+        try { await post("api/ha/modbus/pause"); await haModbusRefresh();
+              const d2 = await post("api/connect", connBody(false)); setConnected(true, d2.settings); box.textContent = "HA-Modbus pausiert, Tester verbunden."; }
+        catch (e) { alertBox(e.message); }
+      };
+      $("forceConnectBtn").onclick = async () => {
+        try { const d2 = await post("api/connect", connBody(true)); setConnected(true, d2.settings); box.textContent = "Verbunden (HA-Modbus läuft parallel, Antworten können gestört sein)."; }
+        catch (e) { alertBox(e.message); }
+      };
+      return;
+    }
+    if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : (d.detail && d.detail.message) || r.statusText);
     setConnected(true, d.settings);
   } catch (e) { alertBox(e.message); }
 };
+
+// --- HA-Modbus pausieren -------------------------------------------------
+async function haModbusRefresh() {
+  let st;
+  try { st = await api("api/ha/modbus"); } catch (e) { return; }
+  const bar = $("haBar"), pill = $("haModbusPill"), txt = $("haModbusText");
+  if (!st.available) { bar.classList.add("hidden"); return; }
+  bar.classList.remove("hidden");
+  bar.classList.toggle("active", st.state === "active");
+  const map = {
+    active: ["warn", "AN", `HA nutzt den Adapter (${st.entities - st.unavailable} von ${st.entities} Modbus-Entitäten liefern Werte). Zum Testen pausieren.`],
+    paused: ["ok", "PAUSIERT", "Der Adapter ist frei für den Tester. Nach dem Testen „Wieder an“, sonst bleibt HA-Modbus bis zum nächsten HA-Neustart aus."],
+    unavailable: ["err", "NICHT VERFÜGBAR", "Alle Modbus-Entitäten in HA sind nicht verfügbar (Gerät aus, Kabel oder pausiert). Mit „Wieder an“ lädt HA Modbus neu."],
+    none: ["idle", "NICHT EINGERICHTET", "In HA gibt es keine Modbus-Entitäten. Der Adapter ist frei."],
+    unknown: ["idle", "UNBEKANNT", st.message || ""],
+  };
+  const [cls, label, text] = map[st.state] || map.unknown;
+  pill.className = "pill " + cls; pill.textContent = label; txt.textContent = text;
+  $("haPauseBtn").classList.toggle("hidden", st.state !== "active");
+  $("haResumeBtn").classList.toggle("hidden", !["paused", "unavailable"].includes(st.state));
+}
+$("haPauseBtn").onclick = async () => {
+  $("haPauseBtn").disabled = true;
+  try { await post("api/ha/modbus/pause"); } catch (e) { alertBox(e.message); }
+  $("haPauseBtn").disabled = false; haModbusRefresh();
+};
+$("haResumeBtn").onclick = async () => {
+  const b = $("haResumeBtn");
+  if (connected && b.dataset.armed !== "1") {
+    b.dataset.armed = "1"; b.textContent = "Tester trennen und HA wieder an?";
+    setTimeout(() => { b.dataset.armed = ""; b.textContent = "Wieder an"; }, 4000);
+    return;
+  }
+  b.dataset.armed = ""; b.textContent = "Wird geladen …"; b.disabled = true;
+  try { await post("api/ha/modbus/resume"); setConnected(false); } catch (e) { alertBox(e.message); }
+  b.textContent = "Wieder an"; b.disabled = false; haModbusRefresh();
+};
+haModbusRefresh();
+setInterval(haModbusRefresh, 15000);
 
 function alertBox(msg) {
   const r = $("sResult");
@@ -718,7 +693,7 @@ $("haPreviewBtn").onclick = async () => {
   try {
     const d = await post("api/ha/preview", haBody());
     $("haYaml").textContent = d.yaml; $("haYaml").classList.remove("hidden");
-    haShowNotes(d.notes);
+    haShowNotes([`Vorschau: ${d.counts.added} neu, ${d.counts.updated} aktualisiert, ${d.counts.kept} vorhandene bleiben erhalten.`, ...d.notes]);
   } catch (e) { $("haResult").innerHTML = `<span class="pill err">Fehler</span> ${esc(e.message)}`; $("haResult").classList.remove("hidden"); }
 };
 $("haWriteBtn").onclick = async () => {
@@ -735,13 +710,15 @@ $("haWriteBtn").onclick = async () => {
     const d = await post("api/ha/write", haBody());
     const path = d.path.replace(/^\/homeassistant/, "/config");
     haShowNotes(d.notes);
-    out.innerHTML = `<span class="pill ok">Gespeichert</span> ${esc(path)}${d.backup ? `\nAlte Version gesichert: ${esc(d.backup.replace(/^\/homeassistant/, "/config"))}` : ""}
+    const c = d.counts;
+    out.innerHTML = `<span class="pill ok">Gespeichert</span> ${esc(path)}
+${c.added} neu, ${c.updated} aktualisiert, ${c.kept} unverändert behalten, insgesamt ${c.total} Register.${d.backup ? `\nAlte Version gesichert: ${esc(d.backup.replace(/^\/homeassistant/, "/config"))}` : ""}
 
 <b>So geht es weiter:</b>
-1. ${d.status.packages === null ? "Packages in configuration.yaml aktivieren (siehe Hinweis oben)." : "Packages sind aktiv, nichts weiter nötig."}
-2. Einstellungen › System › Neu starten › „Konfiguration prüfen“ (oder Entwicklerwerkzeuge › YAML › Konfiguration prüfen).
-3. Diesen Tester mit „Trennen“ vom Adapter lösen und das Add-on stoppen.
-4. Home Assistant neu starten. Die Sensoren heißen dann so wie in deiner Liste.`;
+${d.status.packages === null
+  ? "1. Packages in configuration.yaml aktivieren (siehe Hinweis oben).\n2. Konfiguration prüfen (Einstellungen › System › Neu starten › „Konfiguration prüfen“).\n3. Home Assistant neu starten. Danach nutzt HA den Adapter, zum Testen oben „Pausieren“."
+  : "Oben bei HA-Modbus auf „Wieder an“ klicken. HA lädt die Modbus-Konfiguration dann neu, ohne Neustart.\nKlappt das nicht (z.B. beim allerersten Mal), Home Assistant einmal neu starten."}`;
+    haModbusRefresh();
     haRefresh();
     const y = await post("api/ha/preview", haBody());
     $("haYaml").textContent = y.yaml; $("haYaml").classList.remove("hidden");

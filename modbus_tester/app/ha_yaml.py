@@ -95,75 +95,128 @@ def status() -> dict[str, Any]:
     return res
 
 
-def build_yaml(conn: dict[str, Any], rows: list[dict[str, Any]], address_base: int,
-               scan_interval: int, merge_named: bool = False) -> tuple[str, list[str]]:
-    """rows: Punkte aus der Liste (dict wie Point + line). Gibt (yaml, hinweise) zurueck."""
-    notes: list[str] = []
-    sensors: list[list[str]] = []
-    binaries: list[list[str]] = []
-    used_names: dict[str, int] = {}
-    used_ids: set[str] = set()
+def _entry_from_row(r: dict[str, Any], addr: int, name: str, scan_interval: int) -> tuple[str, dict[str, Any]]:
+    """(plattform, eintrag) fuer einen Punkt aus der Liste."""
+    reg = r["reg_type"]
+    e: dict[str, Any] = {
+        "name": name,
+        "unique_id": f"{HUB_NAME}_{int(r['slave_id'])}_{reg}_{addr}",
+        "slave": int(r["slave_id"]),
+        "address": addr,
+    }
+    if reg in BITS_TYPES:
+        e["input_type"] = "coil" if reg == "coil" else "discrete_input"
+        e["scan_interval"] = scan_interval
+        return "binary_sensors", e
+    dt = r["datatype"]
+    e["input_type"] = reg
+    e["data_type"] = dt
+    if dt == "string":
+        e["count"] = int(r.get("count") or 1)
+    else:
+        factor = float(r.get("factor") or 1)
+        offset = float(r.get("offset") or 0)
+        if factor != 1:
+            e["scale"] = factor
+        if offset:
+            e["offset"] = offset
+        prec = max(_decimals(factor), _decimals(offset))
+        if dt.startswith("float"):
+            prec = max(prec, 2)
+        if prec:
+            e["precision"] = prec
+        if r.get("word_order") == "little" and dt in WIDE_TYPES:
+            e["swap"] = "word"
+        unit = (r.get("unit") or "").strip()
+        if unit:
+            e["unit_of_measurement"] = unit
+            e["state_class"] = "measurement"
+    e["scan_interval"] = scan_interval
+    return "sensors", e
 
+
+def _scalar(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return _num(v)
+    s = str(v)
+    if s and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", s) and s.lower() not in ("yes", "no", "on", "off", "true", "false", "null", "y", "n"):
+        return s
+    return _q(s)
+
+
+def existing_entries() -> dict[str, list[dict[str, Any]]]:
+    """Eintraege aus einer vorhandenen, vom Tester erzeugten Package-Datei."""
+    out: dict[str, list[dict[str, Any]]] = {"sensors": [], "binary_sensors": []}
+    path = paths()["package_file"]
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return out
+    if MARKER not in text[:500]:
+        return out
+    import yaml
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return out
+    if HUB_NAME in data and isinstance(data[HUB_NAME], dict):  # include_dir_merge_named
+        data = data[HUB_NAME]
+    for hub in data.get("modbus") or []:
+        if isinstance(hub, dict) and hub.get("name") == HUB_NAME:
+            for key in out:
+                out[key] = [e for e in (hub.get(key) or []) if isinstance(e, dict) and e.get("unique_id")]
+    return out
+
+
+def build_yaml(conn: dict[str, Any], rows: list[dict[str, Any]], address_base: int,
+               scan_interval: int, merge_named: bool = False,
+               keep_existing: bool = True) -> tuple[str, list[str], dict[str, int]]:
+    """rows: Punkte aus der Liste. Vorhandene Eintraege bleiben erhalten (Liste wird erweitert),
+    gleiche Register (Slave + Typ + Adresse) werden aktualisiert.
+    Gibt (yaml, hinweise, zaehler) zurueck."""
+    notes: list[str] = []
+    platforms: dict[str, dict[str, dict[str, Any]]] = {"sensors": {}, "binary_sensors": {}}
+    if keep_existing:
+        for key, items in existing_entries().items():
+            for e in items:
+                platforms[key][e["unique_id"]] = e
+    before = {k: set(v) for k, v in platforms.items()}
+    added = updated = 0
     for r in rows:
         addr = int(r["address"]) - address_base
         if addr < 0 or addr > 65535:
             notes.append(f"Zeile {r.get('line')}: Adresse {r['address']} ungueltig, uebersprungen")
             continue
         name = (r.get("name") or "").strip() or f"Register {r['address']}"
-        n = used_names.get(name, 0)
-        used_names[name] = n + 1
-        if n:
-            name = f"{name} ({n + 1})"
-        reg = r["reg_type"]
-        uid = f"{HUB_NAME}_{r['slave_id']}_{reg}_{addr}"
-        if uid in used_ids:
-            uid = f"{uid}_{r.get('line')}"
-        used_ids.add(uid)
+        key, e = _entry_from_row(r, addr, name, scan_interval)
+        uid = e["unique_id"]
+        # gleiches Register auf der anderen Plattform entfernen (Typ geaendert ist ein anderes Register, uid unterscheidet sich)
+        if uid in before[key]:
+            updated += 1
+        elif uid not in platforms[key]:
+            added += 1
+        platforms[key][uid] = e
 
-        e = [f"- name: {_q(name)}",
-             f"  unique_id: {uid}",
-             f"  slave: {int(r['slave_id'])}",
-             f"  address: {addr}"]
-        if reg in BITS_TYPES:
-            e.append(f"  input_type: {'coil' if reg == 'coil' else 'discrete_input'}")
-            e.append(f"  scan_interval: {scan_interval}")
-            binaries.append(e)
-            continue
+    # doppelte Namen eindeutig machen (HA erzeugt sonst _2-Entitaeten mit Warnungen)
+    seen: dict[str, int] = {}
+    for key in platforms:
+        for e in platforms[key].values():
+            n = seen.get(e["name"], 0)
+            seen[e["name"]] = n + 1
+            if n:
+                e["name"] = f"{e['name']} ({n + 1})"
 
-        dt = r["datatype"]
-        e.append(f"  input_type: {reg}")
-        e.append(f"  data_type: {dt}")
-        if dt == "string":
-            e.append(f"  count: {int(r.get('count') or 1)}")
-        else:
-            factor = float(r.get("factor") or 1)
-            offset = float(r.get("offset") or 0)
-            if factor != 1:
-                e.append(f"  scale: {_num(factor)}")
-            if offset:
-                e.append(f"  offset: {_num(offset)}")
-            prec = max(_decimals(factor), _decimals(offset))
-            if dt.startswith("float"):
-                prec = max(prec, 2)
-            if prec:
-                e.append(f"  precision: {prec}")
-            if r.get("word_order") == "little" and dt in WIDE_TYPES:
-                e.append("  swap: word")
-            unit = (r.get("unit") or "").strip()
-            if unit:
-                e.append(f"  unit_of_measurement: {_q(unit)}")
-                e.append("  state_class: measurement")
-        e.append(f"  scan_interval: {scan_interval}")
-        sensors.append(e)
-
-    if not sensors and not binaries:
+    if not platforms["sensors"] and not platforms["binary_sensors"]:
         raise ValueError("Keine Register ausgewaehlt")
 
     timeout = max(1, math.ceil(float(conn.get("timeout") or 3)))
     ind = "    " if merge_named else "  "
     out = [
         f"{MARKER} am {datetime.now():%d.%m.%Y %H:%M}.",
-        "# Wird beim naechsten Schreiben aus dem Tester ueberschrieben.",
+        "# Neue Register werden beim Schreiben aus dem Tester ergaenzt, gleiche Register aktualisiert.",
         "# Werte schreiben: Aktion modbus.write_register mit hub: modbus_tester.",
     ]
     if merge_named:
@@ -180,13 +233,25 @@ def build_yaml(conn: dict[str, Any], rows: list[dict[str, Any]], address_base: i
         f"{ind}  stopbits: {int(conn.get('stopbits') or 1)}",
         f"{ind}  timeout: {timeout}",
     ]
-    for key, items in (("sensors", sensors), ("binary_sensors", binaries)):
+    for key in ("sensors", "binary_sensors"):
+        items = sorted(platforms[key].values(), key=lambda e: (int(e.get("slave", 1)), str(e.get("input_type")), int(e.get("address", 0))))
         if not items:
             continue
         out.append(f"{ind}  {key}:")
         for e in items:
-            out.extend(f"{ind}    {line}" for line in e)
-    return "\n".join(out) + "\n", notes
+            first = True
+            for k, v in e.items():
+                prefix = "- " if first else "  "
+                if k in ("name", "unit_of_measurement"):
+                    val = _q(str(v))
+                else:
+                    val = _scalar(v)
+                out.append(f"{ind}    {prefix}{k}: {val}")
+                first = False
+    counts = {"added": added, "updated": updated,
+              "kept": sum(len(v) for v in before.values()) - updated,
+              "total": sum(len(v) for v in platforms.values())}
+    return "\n".join(out) + "\n", notes, counts
 
 
 def write_package(text: str, overwrite_foreign: bool = False) -> dict[str, Any]:
@@ -201,7 +266,12 @@ def write_package(text: str, overwrite_foreign: bool = False) -> dict[str, Any]:
     os.makedirs(p["packages_dir"], exist_ok=True)
     backup = None
     if os.path.exists(p["package_file"]):
-        backup = p["package_file"] + f".{datetime.now():%Y%m%d_%H%M%S}.bak"
+        stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
+        backup = p["package_file"] + f".{stamp}.bak"
+        n = 2
+        while os.path.exists(backup):
+            backup = p["package_file"] + f".{stamp}_{n}.bak"
+            n += 1
         shutil.copy2(p["package_file"], backup)
     tmp = p["package_file"] + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
