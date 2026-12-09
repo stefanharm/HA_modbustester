@@ -778,4 +778,5 @@ def api_example() -> Response:
 if __name__ == "__main__":
     import uvicorn
 
+    print(f"Modbus RTU Tester {VERSION}, HA-API-Zugriff: {'ja' if ha_api.available() else 'NEIN (kein SUPERVISOR_TOKEN)'}", flush=True)
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8099")), log_level="warning")
