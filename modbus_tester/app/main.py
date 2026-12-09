@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from pymodbus.client import ModbusSerialClient
 from pymodbus.exceptions import ModbusIOException
 
+import ha_api
 import ha_yaml
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -106,6 +107,7 @@ class ConnectRequest(BaseModel):
     bytesize: int = 8
     timeout: float = 1.0
     retries: int = 0
+    force: bool = False  # trotz aktiver HA-Modbus-Integration verbinden
 
 
 def list_ports() -> list[dict[str, str]]:
@@ -144,7 +146,7 @@ def connect(req: ConnectRequest) -> None:
                 "und nicht von einem anderen Programm (z.B. der HA-Modbus-Integration) belegt?",
             )
         client = c
-        conn_settings = req.model_dump()
+        conn_settings = req.model_dump(exclude={"force"})
         last_settings.clear()
         last_settings.update(conn_settings)
         _log_note(f"Verbunden mit {req.port} ({req.baudrate} {req.bytesize}{req.parity}{req.stopbits})")
@@ -510,6 +512,11 @@ def api_ports() -> dict[str, Any]:
 def api_connect(req: ConnectRequest) -> dict[str, Any]:
     if batch.running:
         raise HTTPException(409, "Massentest laeuft gerade")
+    if not req.force and ha_api.available():
+        st = ha_api.status()
+        if st["state"] == "active":
+            raise HTTPException(409, {"code": "ha_active", "message":
+                "Home Assistant nutzt den Modbus-Adapter gerade. Bitte HA-Modbus pausieren, sonst stoeren sich beide."})
     connect(req)
     return {"connected": True, "settings": conn_settings}
 
@@ -666,7 +673,7 @@ class HaYamlRequest(BaseModel):
     overwrite_foreign: bool = False
 
 
-def _ha_yaml(req: HaYamlRequest) -> tuple[str, list[str], dict[str, Any]]:
+def _ha_yaml(req: HaYamlRequest) -> tuple[str, list[str], dict[str, Any], dict[str, int]]:
     conn = conn_settings or last_settings
     if not conn:
         raise HTTPException(400, "Keine Verbindungsdaten. Bitte einmal verbinden, damit Port und Baudrate bekannt sind.")
@@ -674,11 +681,12 @@ def _ha_yaml(req: HaYamlRequest) -> tuple[str, list[str], dict[str, Any]]:
     rows = [p for p in batch.points if p["line"] in wanted]
     st = ha_yaml.status()
     try:
-        text, notes = ha_yaml.build_yaml(conn, rows, req.address_base, max(1, req.scan_interval),
-                                         merge_named=st.get("packages") == "include_dir_merge_named")
+        text, notes, counts = ha_yaml.build_yaml(conn, rows, req.address_base, max(1, req.scan_interval),
+                                                 merge_named=st.get("packages") == "include_dir_merge_named",
+                                                 keep_existing=not st.get("foreign_file"))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return text, notes, st
+    return text, notes, st, counts
 
 
 @app.get("/api/ha/status")
@@ -688,18 +696,52 @@ def api_ha_status() -> dict[str, Any]:
 
 @app.post("/api/ha/preview")
 def api_ha_preview(req: HaYamlRequest) -> dict[str, Any]:
-    text, notes, st = _ha_yaml(req)
-    return {"yaml": text, "notes": notes, "status": st}
+    text, notes, st, counts = _ha_yaml(req)
+    return {"yaml": text, "notes": notes, "status": st, "counts": counts}
 
 
 @app.post("/api/ha/write")
 def api_ha_write(req: HaYamlRequest) -> dict[str, Any]:
-    text, notes, _ = _ha_yaml(req)
+    text, notes, _, counts = _ha_yaml(req)
     try:
         res = ha_yaml.write_package(text, req.overwrite_foreign)
     except (ValueError, OSError) as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {**res, "notes": notes, "status": ha_yaml.status()}
+    return {**res, "notes": notes, "counts": counts, "status": ha_yaml.status()}
+
+
+# ---------------------------------------------------------------------------
+# Home Assistant: Modbus-Integration pausieren / wieder starten
+# ---------------------------------------------------------------------------
+
+@app.get("/api/ha/modbus")
+def api_ha_modbus() -> dict[str, Any]:
+    return ha_api.status()
+
+
+@app.post("/api/ha/modbus/pause")
+def api_ha_modbus_pause() -> dict[str, Any]:
+    try:
+        ha_api.pause()
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    time.sleep(1.0)  # HA schliesst den Port asynchron
+    _log_note(f"HA-Modbus (Hub {ha_api.HUB}) pausiert")
+    return ha_api.status()
+
+
+@app.post("/api/ha/modbus/resume")
+def api_ha_modbus_resume() -> dict[str, Any]:
+    if batch.running:
+        raise HTTPException(409, "Massentest laeuft gerade")
+    disconnect()  # Tester gibt den Port frei, bevor HA ihn wieder oeffnet
+    try:
+        ha_api.resume()
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _log_note(f"HA-Modbus (Hub {ha_api.HUB}) wieder gestartet")
+    time.sleep(1.0)
+    return ha_api.status()
 
 
 @app.get("/api/example.csv")

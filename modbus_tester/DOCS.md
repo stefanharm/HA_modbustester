@@ -88,10 +88,25 @@ Damit Home Assistant die Datei lädt:
 3. Im Tester *Trennen* und das Add-on stoppen.
 4. Home Assistant neu starten.
 
-**Achtung Port-Belegung:** Danach nutzt die Modbus-Integration von Home Assistant
-den Adapter dauerhaft. Der Tester kann dann nicht gleichzeitig darauf zugreifen.
-Zum erneuten Testen die Datei z.B. in `modbus_tester.yaml.off` umbenennen und HA
-neu starten.
+Die Datei wird **erweitert**: Register, die schon drin sind, bleiben erhalten,
+gleiche Register (gleiche Slave-ID, Typ und Adresse) werden aktualisiert. So kannst
+du mehrere Geräte nacheinander übernehmen, z.B. erst die LG350-Liste, dann die UVR610.
+
+## HA-Modbus pausieren
+
+Nutzt Home Assistant den Adapter, kann der Tester nicht gleichzeitig darauf
+zugreifen. Oben in der Leiste **HA-Modbus** siehst du den Zustand:
+
+- **AN**: HA nutzt den Adapter. *Pausieren* stoppt die Modbus-Verbindung in HA
+  sofort (Aktion `modbus.stop` für den Hub `modbus_tester`), ohne Neustart. Die
+  Modbus-Sensoren sind dann so lange *nicht verfügbar*.
+- **PAUSIERT**: Der Adapter ist frei für den Tester. *Wieder an* trennt den Tester
+  und lädt Modbus in HA neu (`modbus.reload`). Dabei werden auch neu geschriebene
+  Register übernommen.
+
+Ein HA-Neustart schaltet Modbus automatisch wieder an. Willst du verbinden, während
+HA den Adapter nutzt, bietet der Tester direkt *HA-Modbus pausieren und verbinden* an.
+Gilt nur für den Hub `modbus_tester`, den der Tester selbst angelegt hat.
 
 ## Hinweise
 
